@@ -1,0 +1,19 @@
+# 构建产物
+libspoof.dylib
+spoofwrap
+probe
+dist/
+gui/build/
+gui/.venv/
+*.png
+!gui/dolos.png
+
+# 系统文件
+.DS_Store
+.gui-smoke-*
+
+# Python
+__pycache__/
+*.pyc
+gui/build.sh.bak
+gui/dolos.svg

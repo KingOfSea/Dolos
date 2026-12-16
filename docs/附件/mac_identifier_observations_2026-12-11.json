@@ -1,0 +1,421 @@
+{
+  "collected_at": "2026-12-11T18:10:15.248021+08:00",
+  "scope": "Read-only metadata; identity values omitted. No reboot, erase, replacement, or injection audit.",
+  "records": [
+    {
+      "plane": "IODeviceTree",
+      "path": "/Root/device-tree",
+      "key": "model-number",
+      "type": "bytes",
+      "raw_bytes": 32,
+      "trailing_nul_bytes": 27,
+      "text_length": 5,
+      "hex_only": false,
+      "uppercase_alnum_only": true,
+      "plus_segment_lengths": [
+        5
+      ],
+      "value": "MRW13"
+    },
+    {
+      "plane": "IODeviceTree",
+      "path": "/Root/device-tree",
+      "key": "mlb-serial-number",
+      "type": "bytes",
+      "raw_bytes": 32,
+      "trailing_nul_bytes": 14,
+      "text_length": 18,
+      "hex_only": false,
+      "uppercase_alnum_only": true,
+      "plus_segment_lengths": [
+        18
+      ]
+    },
+    {
+      "plane": "IODeviceTree",
+      "path": "/Root/device-tree",
+      "key": "serial-number",
+      "type": "bytes",
+      "raw_bytes": 32,
+      "trailing_nul_bytes": 22,
+      "text_length": 10,
+      "hex_only": false,
+      "uppercase_alnum_only": true,
+      "plus_segment_lengths": [
+        10
+      ]
+    },
+    {
+      "plane": "IODeviceTree",
+      "path": "/Root/device-tree",
+      "key": "country-of-origin",
+      "type": "bytes",
+      "raw_bytes": 3,
+      "trailing_nul_bytes": 0,
+      "text_length": 3,
+      "hex_only": false,
+      "uppercase_alnum_only": true,
+      "plus_segment_lengths": [
+        3
+      ],
+      "value": "CHN"
+    },
+    {
+      "plane": "IODeviceTree",
+      "path": "/Root/device-tree",
+      "key": "regulatory-model-number",
+      "type": "bytes",
+      "raw_bytes": 32,
+      "trailing_nul_bytes": 27,
+      "text_length": 5,
+      "hex_only": true,
+      "uppercase_alnum_only": true,
+      "plus_segment_lengths": [
+        5
+      ],
+      "value": "A2991"
+    },
+    {
+      "plane": "IODeviceTree",
+      "path": "/Root/device-tree",
+      "key": "IOPlatformUUID",
+      "type": "str",
+      "text_length": 36,
+      "hex_only": false,
+      "uppercase_alnum_only": false,
+      "plus_segment_lengths": [
+        36
+      ],
+      "uuid_version": 5,
+      "uuid_variant": "specified in RFC 4122"
+    },
+    {
+      "plane": "IODeviceTree",
+      "path": "/Root/device-tree",
+      "key": "region-info",
+      "type": "bytes",
+      "raw_bytes": 32,
+      "trailing_nul_bytes": 28,
+      "text_length": 4,
+      "hex_only": false,
+      "uppercase_alnum_only": false,
+      "plus_segment_lengths": [
+        4
+      ],
+      "value": "CH/A"
+    },
+    {
+      "plane": "IODeviceTree",
+      "path": "/Root/device-tree",
+      "key": "IOPlatformSerialNumber",
+      "type": "str",
+      "text_length": 10,
+      "hex_only": false,
+      "uppercase_alnum_only": true,
+      "plus_segment_lengths": [
+        10
+      ]
+    },
+    {
+      "plane": "IODeviceTree",
+      "path": "/Root/device-tree/chosen",
+      "key": "unique-device-id",
+      "type": "bytes",
+      "raw_bytes": 16,
+      "trailing_nul_bytes": 6
+    },
+    {
+      "plane": "IODeviceTree",
+      "path": "/Root/device-tree/chosen",
+      "key": "unique-chip-id",
+      "type": "bytes",
+      "raw_bytes": 8,
+      "trailing_nul_bytes": 1
+    },
+    {
+      "plane": "IODeviceTree",
+      "path": "/Root/device-tree/chosen",
+      "key": "apfs-preboot-uuid",
+      "type": "bytes",
+      "raw_bytes": 37,
+      "trailing_nul_bytes": 1,
+      "text_length": 36,
+      "hex_only": false,
+      "uppercase_alnum_only": false,
+      "plus_segment_lengths": [
+        36
+      ],
+      "uuid_version": 4,
+      "uuid_variant": "specified in RFC 4122"
+    },
+    {
+      "plane": "IODeviceTree",
+      "path": "/Root/device-tree/chosen",
+      "key": "mac-address-bluetooth0",
+      "type": "bytes",
+      "raw_bytes": 6,
+      "trailing_nul_bytes": 0
+    },
+    {
+      "plane": "IODeviceTree",
+      "path": "/Root/device-tree/chosen",
+      "key": "mac-address-wifi0",
+      "type": "bytes",
+      "raw_bytes": 6,
+      "trailing_nul_bytes": 0
+    },
+    {
+      "plane": "IODeviceTree",
+      "path": "/Root/device-tree/chosen",
+      "key": "boot-uuid",
+      "type": "bytes",
+      "raw_bytes": 37,
+      "trailing_nul_bytes": 1,
+      "text_length": 36,
+      "hex_only": false,
+      "uppercase_alnum_only": false,
+      "plus_segment_lengths": [
+        36
+      ],
+      "uuid_version": 4,
+      "uuid_variant": "specified in RFC 4122"
+    },
+    {
+      "plane": "IODeviceTree",
+      "path": "/Root/device-tree/arm-io/spi4/dp855",
+      "key": "ecid",
+      "type": "bytes",
+      "raw_bytes": 16,
+      "trailing_nul_bytes": 0
+    },
+    {
+      "plane": "IODeviceTree",
+      "path": "/Root/device-tree/product",
+      "key": "unique-model",
+      "type": "bytes",
+      "raw_bytes": 8,
+      "trailing_nul_bytes": 1,
+      "text_length": 7,
+      "hex_only": false,
+      "uppercase_alnum_only": false,
+      "plus_segment_lengths": [
+        7
+      ]
+    },
+    {
+      "plane": "IODeviceTree",
+      "path": "/Root/device-tree/product",
+      "key": "raw-panel-serial-number",
+      "type": "bytes",
+      "raw_bytes": 170,
+      "trailing_nul_bytes": 0,
+      "text_length": 170,
+      "hex_only": false,
+      "uppercase_alnum_only": false,
+      "plus_segment_lengths": [
+        17,
+        14,
+        4,
+        13,
+        26,
+        18,
+        33,
+        38
+      ]
+    },
+    {
+      "plane": "IODeviceTree",
+      "path": "/Root/device-tree/product",
+      "key": "ambient-light-sensor-serial-num",
+      "type": "bytes",
+      "raw_bytes": 17,
+      "trailing_nul_bytes": 1,
+      "text_length": 16,
+      "hex_only": true,
+      "uppercase_alnum_only": true,
+      "plus_segment_lengths": [
+        16
+      ]
+    },
+    {
+      "plane": "IODeviceTree",
+      "path": "/Root/device-tree/product",
+      "key": "coverglass-serial-number",
+      "type": "bytes",
+      "raw_bytes": 17,
+      "trailing_nul_bytes": 0,
+      "text_length": 17,
+      "hex_only": false,
+      "uppercase_alnum_only": true,
+      "plus_segment_lengths": [
+        17
+      ]
+    },
+    {
+      "plane": "IODeviceTree",
+      "path": "/Root/device-tree/product",
+      "key": "product-description",
+      "type": "bytes",
+      "raw_bytes": 32,
+      "trailing_nul_bytes": 1,
+      "text_length": 31,
+      "hex_only": false,
+      "uppercase_alnum_only": false,
+      "plus_segment_lengths": [
+        31
+      ],
+      "value": "MacBook Pro (16-inch, Nov 2023)"
+    },
+    {
+      "class_query": "AppleANS3CGv2Controller",
+      "path": "/AppleANS3CGv2Controller",
+      "key": "Serial Number",
+      "type": "str",
+      "text_length": 16,
+      "hex_only": true,
+      "uppercase_alnum_only": false,
+      "plus_segment_lengths": [
+        16
+      ]
+    },
+    {
+      "class_query": "AppleSmartBattery",
+      "path": "/AppleSmartBattery",
+      "key": "Serial",
+      "type": "str",
+      "text_length": 18,
+      "hex_only": false,
+      "uppercase_alnum_only": true,
+      "plus_segment_lengths": [
+        18
+      ]
+    },
+    {
+      "class_query": "AppleSmartBattery",
+      "path": "/AppleSmartBattery/AppleSmartBatteryPack",
+      "key": "Serial",
+      "type": "str",
+      "text_length": 18,
+      "hex_only": false,
+      "uppercase_alnum_only": true,
+      "plus_segment_lengths": [
+        18
+      ]
+    },
+    {
+      "class_query": "AppleDeviceManagementHIDEventService",
+      "path": "/AppleDeviceManagementHIDEventService",
+      "key": "SerialNumber",
+      "type": "str",
+      "text_length": 23,
+      "hex_only": false,
+      "uppercase_alnum_only": false,
+      "plus_segment_lengths": [
+        18,
+        4
+      ]
+    },
+    {
+      "class_query": "AppleSandDollar",
+      "path": "/AppleSandDollar",
+      "key": "SerialNumber",
+      "type": "bytes",
+      "raw_bytes": 16,
+      "trailing_nul_bytes": 0
+    },
+    {
+      "mount": "/",
+      "key": "APFSSnapshotUUID",
+      "type": "str",
+      "text_length": 36,
+      "hex_only": false,
+      "uppercase_alnum_only": false,
+      "plus_segment_lengths": [
+        36
+      ],
+      "uuid_version": 4,
+      "uuid_variant": "specified in RFC 4122"
+    },
+    {
+      "mount": "/",
+      "key": "DiskUUID",
+      "type": "str",
+      "text_length": 36,
+      "hex_only": false,
+      "uppercase_alnum_only": false,
+      "plus_segment_lengths": [
+        36
+      ],
+      "uuid_version": 4,
+      "uuid_variant": "specified in RFC 4122"
+    },
+    {
+      "mount": "/",
+      "key": "VolumeUUID",
+      "type": "str",
+      "text_length": 36,
+      "hex_only": false,
+      "uppercase_alnum_only": false,
+      "plus_segment_lengths": [
+        36
+      ],
+      "uuid_version": 4,
+      "uuid_variant": "specified in RFC 4122"
+    },
+    {
+      "mount": "/System/Volumes/Data",
+      "key": "DiskUUID",
+      "type": "str",
+      "text_length": 36,
+      "hex_only": false,
+      "uppercase_alnum_only": false,
+      "plus_segment_lengths": [
+        36
+      ],
+      "uuid_version": 4,
+      "uuid_variant": "specified in RFC 4122"
+    },
+    {
+      "mount": "/System/Volumes/Data",
+      "key": "VolumeUUID",
+      "type": "str",
+      "text_length": 36,
+      "hex_only": false,
+      "uppercase_alnum_only": false,
+      "plus_segment_lengths": [
+        36
+      ],
+      "uuid_version": 4,
+      "uuid_variant": "specified in RFC 4122"
+    }
+  ],
+  "unique_device_id_relation": {
+    "contains_ecid_little_endian_at": 0,
+    "contains_ecid_big_endian_at": -1
+  },
+  "regions": {
+    "AppleLocale": "zh_SG",
+    "AppleLanguages": "(\n    \"zh-Hans-SG\",\n    \"en-SG\"\n)",
+    "AppleMeasurementUnits": null,
+    "AppleMetricUnits": null,
+    "AppleTemperatureUnit": null,
+    "AppleFirstWeekday": null,
+    "timezone": "Asia/Singapore"
+  },
+  "process_locale": {
+    "LANG": "C.UTF-8",
+    "LC_ALL": "C.UTF-8",
+    "LC_CTYPE": "C.UTF-8",
+    "LC_TIME": null,
+    "TZ": null
+  },
+  "input_document_sha256": "04f39e93996a94f0377b4608cbe9928bf7fe1c7f10e4eae242b31c8cd44ab60c",
+  "os_version": "27.0.1",
+  "cross_source_relations": {
+    "provisioning_udid_shape": true,
+    "provisioning_suffix_matches_ecid": true,
+    "unique_device_id_first8_equals_ecid": true,
+    "unique_device_id_last8_little_matches_udid_prefix": true,
+    "panel_first_segment_equals_coverglass": true
+  }
+}

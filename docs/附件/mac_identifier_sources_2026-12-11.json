@@ -1,0 +1,77 @@
+[
+  {
+    "id": "secure_updates",
+    "url": "https://support.apple.com/guide/security/secure-software-updates-secf683e0b36/web",
+    "title": "Secure software updates - Apple Support",
+    "excerpts": [
+      "llation bundle to be installed (for example, iBoot, the kernel, and the operating system image), a random anti-replay value, and the device’s unique Exclusive Chip Identification (ECID) . The authorization server checks the presented list of measurements against versions whose installation is permitted and, if it finds a match, adds the ECID to the measurement and signs the result. The server passes a complete set of signed data to the device as part of the upgrade process. Adding the ECID “personalizes” the authorization for the requesting device. By authorizing and signing only for known measurements, the server helps ensure that the update takes place exactly as Apple prov",
+      "he boot-time chain-of-trust evaluation verifies that the signature comes from Apple and that the measurement of the item loaded from the storage device, combined with the device’s ECID, matches what was covered by the signature. These steps are designed to ensure that, on devices that support personalization, the authorization is for a specific device and that an older operating system or firmware version from one device can’t be copied to another. The anti-replay value helps prevent an attacker from saving the server’s response and using it to tamper with a device or otherwise alter the system software. The personalization process is why a network connection to Apple is alwa"
+    ]
+  },
+  {
+    "id": "locale",
+    "url": "https://developer.apple.com/library/archive/documentation/MacOSX/Conceptual/BPInternational/InternationalizingLocaleData/InternationalizingLocaleData.html",
+    "title": "Formatting Data Using the Locale Settings",
+    "excerpts": [
+      " Contents Jump To… Download Sample Code Next Previous Formatting Data Using the Locale Settings Different countries and regions have different conventions for formatting numerical and time-based information. Locale settings provide information about the formats used by the current user and must be considered when writing code that handles user-facing data types. The user sets the locale by choosing a region in Settings on ",
+      "ent. For example, a native English speaker who lives in Germany might select English as the language and Germany as the region. Text appears in English but dates, times, and numbers follow German formatting rules. The day precedes the month and a 24-hour clock represents times, as shown in Table 4-1 . Table 4-1 Data formats in United States and Germany Language (Region) Dates Times Numbers English (United States) Sunday, J",
+      ",56 €4.567,89 On a Mac, you can preview modified locale preferences in System Preferences. When you choose a geographic region from the Region pop-up menu, samples of the date, time, and number formats appear. This screenshot shows sample data formats when English is the language and Japan is the region: Mac users can also customize the formats of dates, times, and numbers by clicking the Advanced button, as described in R",
+      "eviewing Language and Region Preferences on Your Mac . Using the Locale Object An NSLocale object encapsulates information about the formatting standards of a particular region. When you format user-facing text, you pass an NSLocale object representing the user’s selected region. The NSLocale class provides class methods for obtaining the user’s locale object and other information about ",
+      "ocale You can obtain the user’s locale using either the currentLocale or autoupdatingCurrentLocale class methods in the NSLocale class. If you use the currentLocale method, the property values of the returned object are guaranteed not to change. Therefore, use the currentLocale method if you want to perform operations that need to be consistent. If you use the autoupdatingCurrentLocale method, the property values can change "
+    ]
+  },
+  {
+    "id": "mac_models",
+    "url": "https://support.apple.com/en-us/108052",
+    "title": "Identify your MacBook Pro model - Apple Support",
+    "excerpts": [
+      "h Specs for MacBook Pro (14-inch, Nov 2023) User Guide for MacBook Pro (14-inch, Nov 2023) MacBook Pro (16-inch, Nov 2023) This model has the M3 Pro or M3 Max chip and includes three Thunderbolt 4 ports. Colors: Silver, Space Black Model Identifier: Mac15,7, Mac15,9, Mac15,11 Newest compatible operating system: macOS 27 Golden Gate Part Numbers: FRW13xx/A, FRW23xx/A, FRW33xx/A, FRW43xx/A, FRW63xx/A, FRW73xx/A, FUW63xx/A, FUW73xx/A, MRW13xx/A, MRW23xx/A, MRW33xx/A, MRW43xx/A, MRW63xx/A, MRW73xx/A Tech Specs for MacBook Pro (16-inch, Nov 2023) User Guide for MacBook Pro (16-inch, Nov 2023) MacBook Pro (14-inch, 2023) Colors: Silver, Space Gray Model Identifier: Mac14,5, Mac14,9 Newest compatible oper"
+    ]
+  },
+  {
+    "id": "uuid",
+    "url": "https://www.rfc-editor.org/rfc/rfc9562.txt",
+    "title": "uuid",
+    "excerpts": [
+      "ons, any given UUID should be represented by the \"hex-and-dash\" string format consisting of multiple groups of uppercase or lowercase alphanumeric hexadecimal characters separated by single dashes/hyphens. When used with databases, please refer to Section 6.13. The formal definition of the UUID string representation is provided by the following ABNF [RFC5234]:",
+      " UUID = 4hexOctet \"-\" 2hexOctet \"-\" 2hexOctet \"-\" 2hexOctet \"-\" 6hexOctet hexOctet = HEXDIG HEXDIG DIGIT = %x30-39 HEXDIG = DIGIT / \"A\" / \"B\" / \"C\" / \"D\" / \"E\" / \"F\" Note that the alphabetic characters may be all uppercase, all lowercase, or mixed case, as per Section 2.3 of [RFC5234]. An example UUID usin",
+      "ique within, some \"namespace\" as per Section 6.5. UUIDv5 values are created by computing an SHA-1 hash [FIPS180-4] over a given Namespace ID value (Section 6.6) concatenated with the desired name value after both have been converted to a canonical sequence of octets, as defined by the standards or conventions of its namespace, in network byte order. The most significant, l"
+    ]
+  },
+  {
+    "id": "eui",
+    "url": "https://www.rfc-editor.org/rfc/rfc7042.txt",
+    "title": "eui",
+    "excerpts": [
+      " the initial octet of an EUI-48 have special significance in MAC addresses: the Group bit (01) and the Local bit (02). OUIs and longer MAC prefixes are assigned with the Local bit zero and the Group bit unspecified. Multicast identifiers may be constructed by turning on the Group bit, and unicast identifiers may be constructed by leaving the Group bit zero. The Local bit is zero for globally unique EUI-48 identifiers assigned by the owner o"
+    ]
+  },
+  {
+    "id": "private_wifi",
+    "url": "https://support.apple.com/en-us/102509",
+    "title": "Use private Wi-Fi addresses on Apple devices - Apple Support",
+    "excerpts": [
+      "Off: When set to Off, your device uses its hardware MAC address. Fixed: When set to Fixed, your device uses a private address, but the private address doesn’t rotate, regardless of the network's security or length of time since you last joined the network. Your device chooses Fixed by default when joining a new network that uses WPA2 or stronger security . Rotating: When set to Rotating, your device u"
+    ]
+  },
+  {
+    "id": "language",
+    "url": "https://www.rfc-editor.org/rfc/rfc5646.txt",
+    "title": "language",
+    "excerpts": []
+  },
+  {
+    "id": "iana",
+    "url": "https://data.iana.org/time-zones/tzdb/theory.html",
+    "title": "Theory and pragmatics of the tz code and data",
+    "excerpts": []
+  },
+  {
+    "id": "iokit_keys",
+    "url": "https://raw.githubusercontent.com/apple-oss-distributions/xnu/main/iokit/IOKit/IOKitKeys.h",
+    "title": "iokit_keys",
+    "excerpts": [
+      "s the machine's serial number as a string #define kIOPlatformSerialNumberKey \"IOPlatformSerialNumber\" // (OSString) // property of root that describes the machine's UUID as a string #define kIOPlatformUUIDKey \"IOPlatformUUID\" // (OSString) // IODTNVRAM pro"
+    ]
+  }
+]
