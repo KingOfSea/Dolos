@@ -1,0 +1,91 @@
+.gitignore
+  s_ec74f19ad0c9f2::t_edf3afbd875320 1-19
+README.md
+  s_ec74f19ad0c9f2::t_463f5ef3c67b21 1-236
+docs/mac_fingerprint_list.md
+  s_ec74f19ad0c9f2::t_58279058f76cd3 1-111
+frida/spoof.js
+  s_ec74f19ad0c9f2::t_c5e838e25ea7b5 1-203
+gui/Controller.swift
+  s_ec74f19ad0c9f2::t_9c174c1dd42ed2 1-402
+gui/TerminalMain.swift
+  s_ec74f19ad0c9f2::t_00403e8716c066 1-51
+gui/Tests.swift
+  s_ec74f19ad0c9f2::t_7a5b146397c2b3 1-144
+gui/build.sh
+  s_ec74f19ad0c9f2::t_0ecd512a4f2c39 1-68
+gui/test.sh
+  s_ec74f19ad0c9f2::t_5a8a02e9e06bb0 1-13
+gui/test_attach.py
+  s_ec74f19ad0c9f2::t_2c836ed0b590b9 1-198
+gui/test_terminal.py
+  s_ec74f19ad0c9f2::t_be9729d3016af7 1-169
+test.sh
+  s_ec74f19ad0c9f2::t_41434e296e0b5b 1-153
+tests/test_mac_interfaces.py
+  s_ec74f19ad0c9f2::t_443d621ab2d6e5 1-39
+tests/test_mac_policy.py
+  s_ec74f19ad0c9f2::t_ccc315ec24f479 1-27
+.handoff/TAIK兼容.md
+  s_ec74f19ad0c9f2::t_b39a5c920b644d 1-72
+Makefile
+  s_ec74f19ad0c9f2::t_ffd609f6172ff3 1-57
+docs/Mac设备标识关联性与格式调研报告.md
+  s_ec74f19ad0c9f2::t_038f802514def1 1-302
+docs/附件/apple_oui_since2023.json
+  s_ec74f19ad0c9f2::t_1855556d3332cb 1-3526
+docs/附件/mac_identifier_observations_2026-12-11.json
+  s_ec74f19ad0c9f2::t_7d0eb8224f2d40 1-421
+docs/附件/mac_identifier_sources_2026-12-11.json
+  s_ec74f19ad0c9f2::t_6bb2eed790be9e 1-77
+gui/.gitignore
+  s_ec74f19ad0c9f2::t_c4d2b5b94d12be 1-3
+gui/App.swift
+  s_ec74f19ad0c9f2::t_5128ffdf907d37 1-674
+gui/Model.swift
+  s_ec74f19ad0c9f2::t_e3ece28cddb109 1-678
+gui/README.md
+  s_ec74f19ad0c9f2::t_93232a5a598cbb 1-134
+gui/RegionView.swift
+  s_ec74f19ad0c9f2::t_694c6153d72900 1-113
+gui/SecurityView.swift
+  s_ec74f19ad0c9f2::t_ba3f318f4fc994 1-69
+gui/TerminalIntegration.swift
+  s_ec74f19ad0c9f2::t_c3fa32f13fb5e9 1-167
+gui/TerminalTests.swift
+  s_ec74f19ad0c9f2::t_812dd30255883e 1-56
+gui/attach.js
+  s_ec74f19ad0c9f2::t_47e42d7370164a 1-61
+gui/attach_driver.py
+  s_ec74f19ad0c9f2::t_ccf74fb609d627 1-58
+gui/generate_attach.py
+  s_ec74f19ad0c9f2::t_f15f0000b792de 1-73
+gui/setup-frida.sh
+  s_ec74f19ad0c9f2::t_7669e66c48b88a 1-6
+probe.c
+  s_ec74f19ad0c9f2::t_ae4bbab8154927 1-574
+spoof.c
+  s_ec74f19ad0c9f2::t_9b934641302ffd 1-1410
+spoof_objc.m
+  s_ec74f19ad0c9f2::t_0aaf95ee0c8187 1-254
+spoofwrap.c
+  s_ec74f19ad0c9f2::t_00ad66f4c99151 1-347
+tests/mac_policy.c
+  s_ec74f19ad0c9f2::t_6dc26d2b126490 1-128
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8-2612152207.149",
+  "base_commit_sha": "ba280481a9ab3bf236fb1ee9367fa1ada1c5d988",
+  "prompts": {},
+  "sessions": {
+    "s_ec74f19ad0c9f2": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "20a1d0d5-ee44-4ed2-8358-dbdd07d3ffa9",
+        "model": "claude-opus-5"
+      },
+      "human_author": "KingOfSea <kingofsea@users.noreply.github.com>"
+    }
+  }
+}
