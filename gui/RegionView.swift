@@ -46,7 +46,13 @@ struct RegionPage: View {
                             .labelsHidden()
                             .onChange(of: store.selectedRegion) { newID in
                                 store.config.region.presetID = newID
-                                store.message = "已选择「\(RegionPreset.all.first { $0.id == newID }?.name ?? "")」的区域标识配置。"
+                                /* 同步 SecurityConfig 中的 Wi-Fi 无线监管与信道绑定 */
+                                store.config.security.wifiCountry = newID
+                                if let preset = RegionPreset.all.first(where: { $0.id == newID }) {
+                                    store.config.security.wifi5GHzExt = preset.wifi5GHzExt
+                                    store.config.security.wifi6GHz = preset.wifi6GHz
+                                }
+                                store.message = "已选择「\(RegionPreset.all.first { $0.id == newID }?.name ?? "")」的区域标识配置（含 Wi-Fi 信道绑定）。"
                             }
                         }
 
@@ -62,6 +68,9 @@ struct RegionPage: View {
                                 VStack(alignment: .leading, spacing: 4) {
                                     RegionFieldRow(label: "region-info（销售地区）", value: preset.regionInfo)
                                     RegionFieldRow(label: "country-of-origin（产地）", value: preset.countryOfOrigin)
+                                    RegionFieldRow(label: "Wi-Fi 国家码（IO80211CountryCode）", value: preset.id)
+                                    RegionFieldRow(label: "5GHz 信道 100–144（DFS）", value: preset.wifi5GHzExt ? "支持" : "不支持")
+                                    RegionFieldRow(label: "6GHz / Wi-Fi 6E", value: preset.wifi6GHz ? "支持" : "不支持")
                                 }
                                 .padding(12)
                                 .background(pageColor, in: RoundedRectangle(cornerRadius: 8))

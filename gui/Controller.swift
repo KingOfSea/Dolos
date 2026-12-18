@@ -82,6 +82,12 @@ final class StudioController: ObservableObject {
         config = initial
         saved = initial
         selectedRegion = initial.region.presetID
+        /* 初始化同步 SecurityConfig，使得 RegionPreset 的信道设定生效 */
+        if initial.region.enabled, let preset = RegionPreset.all.first(where: { $0.id == selectedRegion }) {
+            config.security.wifiCountry = preset.id
+            config.security.wifi5GHzExt = preset.wifi5GHzExt
+            config.security.wifi6GHz = preset.wifi6GHz
+        }
         loadFailure = failure
         message = firstRun ? "首次启动：已生成并保存初始值。以后启动不会重新生成。" : "已载入上次保存的配置。"
         refreshRealValues()

@@ -22,16 +22,16 @@ static int env_on(const char *k) {
 }
 
 /* 本机验证：CWChannel 的 CHANNEL_FLAGS 位 13（0x2000）表示 6GHz band。
- * 2GHz=0x8A(138)，5GHz=0x890(2192)，6GHz 波段位=0x2000。 */
+ * 2GHz=0x8A(138)，5GHz=0x890(2192)，6GHz 波段位=0x2000。
+ * 此处只注入 6GHz 低频段 5925–6425 MHz（UNII-5，PSC 信道 1/5/9/…/93，
+ * 间隔 4），对应新加坡 / EU / 英国等多数地区的 6E 分配；不注入 6425 MHz
+ * 以上的 UNII-7/8，避免在新加坡等地区列出当地未授权的信道。 */
 static NSArray *sixGHzChannels(void) {
     Class CWChannel = NSClassFromString(@"CWChannel");
     if (!CWChannel) return nil;
-    /* 6GHz 20MHz 信道（含 PSC 1/5/9/…/233，间隔 4）*/
     static const int nums[] = {
         1,5,9,13,17,21,25,29,33,37,41,45,49,53,57,61,65,69,73,77,
-        81,85,89,93,97,101,105,109,113,117,121,125,129,133,137,141,
-        145,149,153,157,161,165,169,173,177,181,185,189,193,197,201,
-        205,209,213,217,221,225,229,233
+        81,85,89,93
     };
     SEL alloc = sel_registerName("alloc");
     SEL initWithInfo = sel_registerName("initWithInfo:");

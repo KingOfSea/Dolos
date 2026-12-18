@@ -84,6 +84,8 @@ bash gui/build.sh
 open "dist/Dolos.app"
 ~~~
 
+构建结束会自动刷新已注册终端命令使用的 `dolos-run`、`spoofwrap` 和 `libspoof.dylib`；不会新增命令或修改 shell 配置。若尚未注册任何命令，则只完成构建。请使用本次构建出的 `dist/Dolos.app`，而不是其他位置的旧副本。正在运行的程序不会热更新引擎，需退出并重新启动。
+
 新进程启动不需要 Python 或 Frida。附加功能使用 gui/.venv/bin/python3；移动仓库或更换机器后，重新运行安装和构建脚本，或在界面中重新选择装有 Frida 的 Python。
 
 应用内置启动器、探针与两个引擎库。附加引擎在构建时从现有 spoof.c 生成，复用相同的字段转换逻辑，不修改原始 C 文件。附加配置只存放在库内，不修改目标进程环境变量。

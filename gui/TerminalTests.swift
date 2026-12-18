@@ -20,6 +20,16 @@ struct TerminalTests {
         guard installed.hasPrefix(original), installed.components(separatedBy: TerminalIntegration.begin).count == 2 else { throw AppError.message("rc preservation failed") }
         guard try integration.update(name: "dolostest", program: engine.probe.path, config: config, engine: engine) == nil,
               try String(contentsOf: rc, encoding: .utf8) == installed else { throw AppError.message("install not idempotent") }
+        let installedEngine = temp.appendingPathComponent("Terminal files/libspoof.dylib")
+        let oldEngine = try Data(contentsOf: installedEngine)
+        try Data("refresh fixture".utf8).write(to: installedEngine)
+        try integration.refreshEngine(engine: engine)
+        guard try Data(contentsOf: installedEngine) == oldEngine,
+              try String(contentsOf: rc, encoding: .utf8) == installed else { throw AppError.message("engine refresh changed the wrong files") }
+        let freshRoot = temp.appendingPathComponent("Unregistered")
+        try TerminalIntegration(root: freshRoot, rc: rc).refreshEngine(engine: engine)
+        guard !fm.fileExists(atPath: freshRoot.path),
+              try String(contentsOf: rc, encoding: .utf8) == installed else { throw AppError.message("refresh without bindings must be inert") }
         let shell = Process(), output = Pipe()
         shell.executableURL = URL(fileURLWithPath: "/bin/zsh")
         shell.arguments = ["-f", "-c", "source \(TerminalIntegration.quote(integration.script.path)); dolostest"]

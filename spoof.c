@@ -1241,13 +1241,71 @@ static int my_Apple80211Get(void *ref, uint32_t key, uint32_t flags, void *out, 
     return r;
 }
 
-/* Apple80211CopyValue 同样拦截：如果它也能返回 Country Code（不同版本可能走
- * 这条），但实测当前走 key=0x33 的 Apple80211Get。这里保留透传占位，避免
- * 未来版本从 Copy 路径泄漏真实值。 */
+/* ------------------------------------------------- Apple80211 支持信道注入
+ * system_profiler SPAirPortDataType 的 "Supported Channels" 不是走 CoreWLAN
+ * (CWInterface) 而是直接调 Apple80211CopyValue(key=0x1b)。该调用返回一个
+ * NSMutableArray（与 CFMutableArray 桥接），每个元素是字典：
+ *     { "SUP_CHANNEL" = <int>; "SUP_CHANNEL_FLAGS" = <int>; }
+ * 波段判定位：0x10=5GHz、0x2000=6GHz，否则 2GHz。实测 ch52(DFS) flags=274
+ * (0x112)；6GHz 20MHz 用 0x2002。这里按 SPOOF_WIFI_5GHZ_EXT / SPOOF_WIFI_6GHZ
+ * 往数组尾追加缺失信道，覆盖 system_profiler 与各类 Apple80211 读取者。
+ */
+static void append_sup_channel(CFMutableArrayRef arr, int channel, int flags)
+{
+    if (!arr) return;
+    CFNumberRef ch = CFNumberCreate(NULL, kCFNumberIntType, &channel);
+    CFNumberRef fl = CFNumberCreate(NULL, kCFNumberIntType, &flags);
+    if (ch && fl) {
+        const void *keys[2] = { CFSTR("SUP_CHANNEL"), CFSTR("SUP_CHANNEL_FLAGS") };
+        const void *vals[2] = { ch, fl };
+        CFDictionaryRef dict = CFDictionaryCreate(NULL, keys, vals, 2,
+            &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+        if (dict) {
+            CFArrayAppendValue(arr, dict);
+            CFRelease(dict);
+        }
+    }
+    if (ch) CFRelease(ch);
+    if (fl) CFRelease(fl);
+}
+
+static void spoof_inject_wifi_channels(CFTypeRef *out, int six_ghz, int five_ghz_ext)
+{
+    CFTypeRef orig = *out;
+    if (!orig || CFGetTypeID(orig) != CFArrayGetTypeID() ||
+        (!six_ghz && !five_ghz_ext)) return;
+    CFMutableArrayRef arr = CFArrayCreateMutableCopy(NULL, 0, orig);
+    if (!arr) return;
+
+    if (five_ghz_ext) {
+        /* UNII-2C / UNII-3 DFS 信道 100–144（20MHz，ch52 同款 flags）*/
+        static const int ch[] = {100,104,108,112,116,120,124,128,132,136,140,144};
+        for (size_t i = 0; i < sizeof(ch)/sizeof(ch[0]); i++)
+            append_sup_channel(arr, ch[i], 0x112);
+    }
+    if (six_ghz) {
+        /* 6GHz 低频段 5925–6425 MHz（UNII-5），PSC 信道 1/5/…/93 */
+        for (int c = 1; c <= 93; c += 4)
+            append_sup_channel(arr, c, 0x2002);
+    }
+
+    CFRelease(orig);
+    *out = arr; /* 所有权转交调用方，reporter 会 CFRelease */
+}
+
+/* Apple80211CopyValue 拦截：key=0x33 仍是 Country Code 的兜底透传；
+ * key=0x1b 是 Supported Channels，这里追加伪造信道。 */
 static int my_Apple80211CopyValue(void *ref, uint32_t key, uint32_t flags, void *out)
 {
     spoof_init();
-    return Apple80211CopyValue ? Apple80211CopyValue(ref, key, flags, out) : -1;
+    int r = Apple80211CopyValue ? Apple80211CopyValue(ref, key, flags, out) : -1;
+    if (r == 0 && key == 0x1b && out) {
+        spoof_inject_wifi_channels((CFTypeRef *)out, g_cfg.has_six_ghz, g_cfg.has_5ghz_ext);
+        if (g_cfg.verbose)
+            fprintf(stderr, "[spoof] Apple80211CopyValue(0x1b) Supported Channels -> 5GHz-ext=%d 6GHz=%d\n",
+                    g_cfg.has_5ghz_ext, g_cfg.has_six_ghz);
+    }
+    return r;
 }
 
 /* ----------------------------------------------- 文件操作屏蔽：MDM 配置目录

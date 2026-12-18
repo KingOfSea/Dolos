@@ -288,48 +288,64 @@ struct RegionPreset: Identifiable, Codable, Equatable {
     var localeID: String         /* "en_US", "zh_SG" */
     var languages: [String]      /* ["en-US", ...] — BCP 47 */
     var timezoneID: String       /* "America/New_York", "Asia/Singapore" */
+    var wifi5GHzExt: Bool        /* 该地区支持 5GHz 100–144 信道 */
+    var wifi6GHz: Bool           /* 该地区支持 Wi-Fi 6E / 6GHz */
 
     static let all: [RegionPreset] = [
         RegionPreset(id: "US", name: "美国", regionCode: "LL", regionInfo: "LL/A",
                      countryOfOrigin: "USA", localeID: "en_US",
-                     languages: ["en-US", "zh-Hans-US"], timezoneID: "America/New_York"),
+                     languages: ["en-US", "zh-Hans-US"], timezoneID: "America/New_York",
+                     wifi5GHzExt: true, wifi6GHz: true),
         RegionPreset(id: "CN", name: "中国大陆", regionCode: "CH", regionInfo: "CH/A",
                      countryOfOrigin: "CHN", localeID: "zh_CN",
-                     languages: ["zh-Hans-CN", "en-CN"], timezoneID: "Asia/Shanghai"),
+                     languages: ["zh-Hans-CN", "en-CN"], timezoneID: "Asia/Shanghai",
+                     wifi5GHzExt: false, wifi6GHz: false),
         RegionPreset(id: "SG", name: "新加坡", regionCode: "ZA", regionInfo: "ZA/A",
                      countryOfOrigin: "SGP", localeID: "zh_SG",
-                     languages: ["zh-Hans-SG", "en-SG"], timezoneID: "Asia/Singapore"),
+                     languages: ["zh-Hans-SG", "en-SG"], timezoneID: "Asia/Singapore",
+                     wifi5GHzExt: true, wifi6GHz: true),
         RegionPreset(id: "JP", name: "日本", regionCode: "J", regionInfo: "J/A",
                      countryOfOrigin: "JPN", localeID: "ja_JP",
-                     languages: ["ja-JP", "en-JP"], timezoneID: "Asia/Tokyo"),
+                     languages: ["ja-JP", "en-JP"], timezoneID: "Asia/Tokyo",
+                     wifi5GHzExt: true, wifi6GHz: false),
         RegionPreset(id: "HK", name: "香港", regionCode: "ZP", regionInfo: "ZP/A",
                      countryOfOrigin: "HKG", localeID: "zh_HK",
-                     languages: ["zh-Hant-HK", "en-HK"], timezoneID: "Asia/Hong_Kong"),
+                     languages: ["zh-Hant-HK", "en-HK"], timezoneID: "Asia/Hong_Kong",
+                     wifi5GHzExt: true, wifi6GHz: false),
         RegionPreset(id: "KR", name: "韩国", regionCode: "KH", regionInfo: "KH/A",
                      countryOfOrigin: "KOR", localeID: "ko_KR",
-                     languages: ["ko-KR", "en-KR"], timezoneID: "Asia/Seoul"),
+                     languages: ["ko-KR", "en-KR"], timezoneID: "Asia/Seoul",
+                     wifi5GHzExt: true, wifi6GHz: false),
         RegionPreset(id: "AU", name: "澳大利亚", regionCode: "X", regionInfo: "X/A",
                      countryOfOrigin: "AUS", localeID: "en_AU",
-                     languages: ["en-AU"], timezoneID: "Australia/Sydney"),
+                     languages: ["en-AU"], timezoneID: "Australia/Sydney",
+                     wifi5GHzExt: true, wifi6GHz: false),
         RegionPreset(id: "GB", name: "英国", regionCode: "B", regionInfo: "B/A",
                      countryOfOrigin: "GBR", localeID: "en_GB",
-                     languages: ["en-GB"], timezoneID: "Europe/London"),
+                     languages: ["en-GB"], timezoneID: "Europe/London",
+                     wifi5GHzExt: true, wifi6GHz: false),
         RegionPreset(id: "DE", name: "德国", regionCode: "D", regionInfo: "D/A",
                      countryOfOrigin: "DEU", localeID: "de_DE",
-                     languages: ["de-DE", "en-DE"], timezoneID: "Europe/Berlin"),
+                     languages: ["de-DE", "en-DE"], timezoneID: "Europe/Berlin",
+                     wifi5GHzExt: true, wifi6GHz: false),
         RegionPreset(id: "FR", name: "法国", regionCode: "F", regionInfo: "F/A",
                      countryOfOrigin: "FRA", localeID: "fr_FR",
-                     languages: ["fr-FR", "en-FR"], timezoneID: "Europe/Paris"),
+                     languages: ["fr-FR", "en-FR"], timezoneID: "Europe/Paris",
+                     wifi5GHzExt: true, wifi6GHz: false),
         RegionPreset(id: "CA", name: "加拿大", regionCode: "C", regionInfo: "C/A",
                      countryOfOrigin: "CAN", localeID: "en_CA",
-                     languages: ["en-CA", "fr-CA"], timezoneID: "America/Toronto"),
+                     languages: ["en-CA", "fr-CA"], timezoneID: "America/Toronto",
+                     wifi5GHzExt: true, wifi6GHz: true),
         RegionPreset(id: "TW", name: "台湾", regionCode: "TA", regionInfo: "TA/A",
                      countryOfOrigin: "TWN", localeID: "zh_TW",
-                     languages: ["zh-Hant-TW", "en-TW"], timezoneID: "Asia/Taipei"),
+                     languages: ["zh-Hant-TW", "en-TW"], timezoneID: "Asia/Taipei",
+                     wifi5GHzExt: true, wifi6GHz: false),
     ]
 
     /* 每个区域对应的 SPOOF 环境变量。
-     * 国家码（Wi-Fi 监管国）跟随选区：id 即 ISO 3166-1 alpha-2。 */
+     * 国家码（Wi-Fi 监管国）跟随选区：id 即 ISO 3166-1 alpha-2。
+     * 信道支持（5GHz Ext / 6GHz）不在此处输出：由 RegionView 同步到
+     * SecurityConfig，后者始终显式设置 "1" 或 "0"，确保用户可覆盖。 */
     var environment: [String: String] {
         return [
             "SPOOF_REGION_INFO": regionInfo,

@@ -19,13 +19,20 @@ struct TerminalMain {
             print("""
             dolos-run — 读取 Dolos 保存的配置，在当前终端运行程序
               dolos-run -- <程序路径或命令名> [参数...]
+              dolos-run --refresh-engine
               dolos-run --install <命令名> <程序绝对路径>
               dolos-run --remove <命令名>
               dolos-run --list
             每次读取已保存值，不生成或修改配置；保留终端输入输出和当前目录。
+            --refresh-engine 更新已注册命令使用的引擎，不改命令或 shell 配置。
             --install 为 zsh 注册命令，新开终端后直接输入该命令即可。
             全部字段关闭时直接运行原程序。DOLOS_CONFIG 可指定配置文件。
             """)
+            return
+        }
+        if args == ["--refresh-engine"] {
+            try integration.refreshEngine(engine: engine)
+            print("已刷新终端引擎；重新启动目标程序后生效。")
             return
         }
         if args.first == "--install", args.count == 3 {

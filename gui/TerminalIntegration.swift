@@ -27,6 +27,29 @@ struct TerminalIntegration {
         guard FileManager.default.fileExists(atPath: manifest.path) else { return [] }
         return try JSONDecoder().decode([TerminalBinding].self, from: Data(contentsOf: manifest))
     }
+    /// Refresh only the engine copies used by existing terminal commands.
+    /// Unlike update(), this never creates a command or edits the user's shell configuration.
+    func refreshEngine(engine: EnginePaths) throws {
+        let fm = FileManager.default
+        let records = try bindings()
+        guard !records.isEmpty else { return }
+        for record in records { try validateName(record.name) }
+        for file in ["dolos-run", "spoofwrap", "libspoof.dylib"] {
+            guard fm.isReadableFile(atPath: engine.directory.appendingPathComponent(file).path) else { throw AppError.message("缺少终端运行文件 \(file)，请重新构建应用。") }
+        }
+        try fm.createDirectory(at: root, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        let lock = open(root.appendingPathComponent(".lock").path, O_CREAT | O_RDWR, 0o600)
+        guard lock >= 0 else { throw AppError.message("无法锁定终端配置。") }
+        defer { close(lock) }
+        guard flock(lock, LOCK_EX) == 0 else { throw AppError.message("无法锁定终端配置。") }
+        for file in ["dolos-run", "spoofwrap", "libspoof.dylib"] {
+            let source = engine.directory.appendingPathComponent(file)
+            let destination = root.appendingPathComponent(file)
+            if source.standardizedFileURL != destination.standardizedFileURL {
+                try write(Data(contentsOf: source), to: destination, mode: 0o755)
+            }
+        }
+    }
     private func validateName(_ name: String) throws {
         let reserved = ["if", "then", "else", "elif", "fi", "for", "while", "until", "do", "done", "case", "esac", "function", "select", "repeat", "time", "coproc", "exec", "command", "builtin", "source", "eval", "exit", "return", "cd", "export", "unset", "unalias", "unfunction", "dolos-run"]
         guard name.matches("^[A-Za-z][A-Za-z0-9_-]*$"), !reserved.contains(name) else { throw AppError.message("命令名应以英文字母开头，只包含字母、数字、下划线或连字符，且不能是 shell 保留命令。") }

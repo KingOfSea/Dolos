@@ -38,12 +38,12 @@ struct SecurityPage: View {
                         caption("支持的 PHY 模式（Supported PHY Modes）")
                         TextField("如 a/b/g/n/ac/ax/be；留空不修改", text: $store.config.security.wifiPhyModes)
                         Toggle("支持 Wi-Fi 6E / 6GHz 信道", isOn: $store.config.security.wifi6GHz)
-                        Text("开启后在支持信道列表中补充 6GHz 信道。").font(.caption).foregroundStyle(.secondary)
+                        Text("开启后在支持信道列表中补充 6GHz 信道。选择地区时该开关会自动跟随地区预置值；手动修改后将以手动值为准。").font(.caption).foregroundStyle(.secondary)
                         Toggle("支持 5GHz 扩展信道 100–144", isOn: $store.config.security.wifi5GHzExt)
-                        Text("开启后在支持信道列表中补充 5GHz 100–144 信道（DFS 频段）。").font(.caption).foregroundStyle(.secondary)
+                        Text("开启后在支持信道列表中补充 5GHz 100–144 信道（DFS 频段）。选择地区时该开关会自动跟随地区预置值；手动修改后将以手动值为准。").font(.caption).foregroundStyle(.secondary)
                     }
 
-                    Text("以上无线字段通过 libspoof 在 IOKit 与 CoreWLAN 读取层替换。system_profiler 的「Country Code」「Supported Channels」走 Apple80211 私有接口，部分版本可能仍读取真实值。")
+                    Text("以上无线字段通过 libspoof 在 IOKit、CoreWLAN 与 Apple80211 读取层替换。system_profiler 的「Country Code」走 Apple80211Get，而「Supported Channels」通过 Apple80211CopyValue(0x1b) 注入缺失信道。")
                         .font(.caption).foregroundStyle(.secondary)
                 }.textFieldStyle(.roundedBorder).padding(24)
             }

@@ -57,6 +57,8 @@ export DYLD_INSERT_LIBRARIES=$PWD/libspoof.dylib
 bash gui/build.sh               # 构建引擎 + GUI，输出到 dist/Dolos.app
 ```
 
+构建结束会自动刷新已注册终端命令使用的 `dolos-run`、`spoofwrap` 和 `libspoof.dylib`，无需再次逐条注册命令。不会新增命令或修改 shell 配置；若尚未注册任何命令，则只完成构建。请使用本次构建出的 `dist/Dolos.app`，已运行的目标程序需重启后才能使用新引擎。
+
 可选安装 Frida（附加模式）：
 
 ```bash

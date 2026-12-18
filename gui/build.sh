@@ -65,4 +65,6 @@ PLIST
 codesign --force --sign - "$ENGINE_DIR/libspoof-attach.dylib"
 codesign --force --sign - "$APP_DIR"
 codesign --verify --deep --strict "$APP_DIR"
+# 同步已注册终端命令的引擎；没有注册时只构建，不改 shell 配置。
+"$ENGINE_DIR/dolos-run" --refresh-engine
 printf '\n应用已生成：%s\n' "$APP_DIR"
