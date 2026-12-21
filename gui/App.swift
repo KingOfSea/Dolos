@@ -379,32 +379,58 @@ struct StudioView: View {
         HStack(spacing: 0) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
-                    heading("进程与启动", "选择配置作用的程序，直接在界面中修改。")
-                    retainBanner("与设备标识一起保存", "下次打开时恢复目标程序、参数与已保存的标识值。")
+                    heading("进程与启动", "管理多个程序，独立注入启动。")
+                    retainBanner("列表中的启动会自动注入", "每个程序独立保存路径、参数和工作目录；不修改本机其他进程。")
                     Picker("目标进程", selection: $store.config.target.mode) {
                         Text("启动新进程").tag(TargetMode.launch)
                         Text("已有进程").tag(TargetMode.attach)
                     }.pickerStyle(.segmented).accessibilityIdentifier("target-mode")
                     if store.config.target.mode == .launch {
                         group {
-                            caption("程序路径")
                             HStack {
-                                TextField("选择 .app 或输入可执行文件路径", text: $store.config.target.program)
-                                    .accessibilityIdentifier("program-path")
-                                Button { store.selectProgram() } label: { Label("选择程序…", systemImage: "folder") }
-                                    .accessibilityIdentifier("choose-program")
+                                Text("程序列表（\(store.config.programs.count)）").fontWeight(.semibold)
+                                Spacer()
+                                Button("添加") { store.addProgram() }
+                                Button("选择程序…") { store.selectProgram() }.accessibilityIdentifier("choose-program")
+                                Button("启动已启用项") { store.startAutoPrograms() }
+                                    .disabled(store.config.programs.filter(\.autoStart).isEmpty)
                             }
-                            Text("支持 .app 应用或可执行文件；App 入口会自动识别。").font(.caption).foregroundStyle(.secondary)
-                            caption("启动参数")
-                            TextEditor(text: $store.config.target.arguments).font(.system(.body, design: .monospaced))
-                                .frame(height: 90).padding(5).background(pageColor, in: RoundedRectangle(cornerRadius: 6))
-                                .overlay(RoundedRectangle(cornerRadius: 6).stroke(.secondary.opacity(0.2)))
-                            Text("每行一个参数，包含空格时无需添加引号。").font(.caption).foregroundStyle(.secondary)
-                            caption("工作目录 · 可选")
-                            HStack {
-                                TextField("留空使用程序所在目录", text: $store.config.target.directory)
-                                Button("选择…") { store.selectDirectory() }
+                            if store.config.programs.isEmpty {
+                                Text("点击「选择程序…」添加 .app 或可执行文件。").foregroundStyle(.secondary)
+                            } else {
+                                ForEach($store.config.programs) { $program in
+                                    VStack(alignment: .leading, spacing: 10) {
+                                        HStack {
+                                            TextField("显示名称", text: $program.name)
+                                            Toggle("自动注入启动", isOn: $program.autoStart).toggleStyle(.checkbox)
+                                            if store.isProgramRunning(program.id) {
+                                                Button("停止", role: .destructive) { store.stopProgram(program.id) }
+                                            } else {
+                                                Button("注入启动") { store.startProgram(program.id) }
+                                                    .buttonStyle(.borderedProminent)
+                                            }
+                                            Button("移除", role: .destructive) { store.removeProgram(program.id) }
+                                        }
+                                        HStack {
+                                            Text(program.program.isEmpty ? "尚未选择程序" : program.program)
+                                                .font(.caption).textSelection(.enabled).lineLimit(2)
+                                            Spacer()
+                                            if store.isProgramRunning(program.id) { Text("运行中").foregroundStyle(.green) }
+                                        }
+                                        TextField("启动参数，每行一项", text: $program.arguments, axis: .vertical)
+                                            .lineLimit(2...4)
+                                        HStack {
+                                            TextField("工作目录（可选）", text: $program.directory)
+                                            Button("选择…") { store.selectedProgramID = program.id; store.selectDirectory() }
+                                        }
+                                    }
+                                    .padding(12)
+                                    .background(store.selectedProgramID == program.id ? Color.accentColor.opacity(0.08) : Color.secondary.opacity(0.05), in: RoundedRectangle(cornerRadius: 8))
+                                    .onTapGesture { store.selectedProgramID = program.id }
+                                }
                             }
+                            Text("勾选「自动注入启动」后，点击「启动已启用项」会逐个自动注入。每个「注入启动」按钮只启动对应程序。")
+                                .font(.caption).foregroundStyle(.secondary)
                         }
                     } else {
                         group {
@@ -440,10 +466,14 @@ struct StudioView: View {
                     Label("配置摘要", systemImage: "list.clipboard").fontWeight(.semibold)
                     Text(store.config.target.mode == .launch ? "启动新进程" : "连接已有进程").font(.title3).fontWeight(.semibold)
                     if store.config.target.mode == .launch {
-                        detail("目标程序", store.config.target.program)
-                        if let executable = try? LaunchPlan.resolveProgram(store.config.target.program), executable.path != store.config.target.program { detail("实际入口", executable.path) }
-                        detail("启动参数", store.config.target.argumentList.isEmpty ? "无" : store.config.target.argumentList.joined(separator: "\n"))
-                        detail("工作目录", store.config.target.directory.isEmpty ? "程序所在目录" : store.config.target.directory)
+                        detail("已配置程序", "\(store.config.programs.count) 个")
+                        detail("自动启动", "\(store.config.programs.filter(\.autoStart).count) 个")
+                        detail("正在运行", "\(store.config.programs.filter { store.isProgramRunning($0.id) }.count) 个")
+                        if let selected = store.config.programs.first(where: { $0.id == store.selectedProgramID }) {
+                            detail("当前程序", selected.displayName)
+                            detail("启动参数", selected.argumentList.isEmpty ? "无" : selected.argumentList.joined(separator: "\n"))
+                            detail("工作目录", selected.directory.isEmpty ? "程序所在目录" : selected.directory)
+                        }
                     } else {
                         detail("目标 PID", store.config.target.pid.isEmpty ? "尚未指定" : store.config.target.pid)
                         detail("进程名称", store.config.target.processName)
@@ -451,7 +481,7 @@ struct StudioView: View {
                     detail("设备标识", "使用设备标识页中启用的 \(store.config.fields.filter(\.enabled).count) 个字段，不自动重新生成。")
                     detail("详细日志", store.config.target.verbose ? "开启" : "关闭")
                     Divider()
-                    Text("保存仅记录配置。点击底部「保存并启动」或「保存并连接」才会执行。").font(.caption).foregroundStyle(.secondary)
+                    Text("程序列表会随配置保存。启动按钮自动应用当前设备标识、地区、时区和语言设置。").font(.caption).foregroundStyle(.secondary)
                     Text("受系统保护的程序可能拒绝注入；本应用不会修改程序签名或系统安全设置。").font(.caption).foregroundStyle(.secondary)
                 }.frame(maxWidth: .infinity, alignment: .leading).padding(22)
             }.frame(width: 280).background(panelColor)
@@ -466,8 +496,8 @@ struct StudioView: View {
                     Button(store.runningMode == .attach ? "断开连接" : "停止本次进程", role: .destructive) { store.stop() }
                 }
                 Button("在 Finder 中显示") {
-                    if let url = store.logURL { NSWorkspace.shared.activateFileViewerSelecting([url]) }
-                }.disabled(store.logURL == nil)
+                    if let url = store.activeLogURL { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+                }.disabled(store.activeLogURL == nil)
             }
             ScrollView([.vertical, .horizontal]) {
                 Text(store.logs.isEmpty ? "运行目标程序或点击「验证配置」后，日志会显示在这里。" : store.logs)
@@ -551,9 +581,14 @@ struct StudioView: View {
                 Button("验证配置") { store.run(probe: true) }.disabled(store.running || store.loadFailure != nil)
                     .accessibilityIdentifier("verify-config")
                 if store.page != "terminal" && store.page != "region" && store.page != "security" {
-                    Button(store.config.target.mode == .launch ? "保存并启动" : "保存并连接") { store.run() }
-                        .buttonStyle(.borderedProminent).disabled(store.running || store.loadFailure != nil)
-                        .accessibilityIdentifier("run-target")
+                    if store.page == "process" && store.config.target.mode == .launch {
+                        Button("保存并启动已启用项") { store.startAutoPrograms() }
+                            .buttonStyle(.borderedProminent).disabled(store.running || store.loadFailure != nil || store.config.programs.filter(\.autoStart).isEmpty)
+                    } else {
+                        Button(store.config.target.mode == .launch ? "保存并启动" : "保存并连接") { store.run() }
+                            .buttonStyle(.borderedProminent).disabled(store.running || store.loadFailure != nil)
+                            .accessibilityIdentifier("run-target")
+                    }
                 }
             }
             Text(store.message).font(.caption).foregroundStyle(.secondary).lineLimit(2)

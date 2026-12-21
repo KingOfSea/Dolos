@@ -166,6 +166,25 @@ struct StudioTests {
         try check(localized.environment["TZ"] == nil && localized.environment["LANG"] == nil && localized.environment["SPOOF_LOCALE"] == nil, "disabled localization preserves system values")
         let legacyRegion = try JSONDecoder().decode(RegionConfig.self, from: Data(#"{"enabled":true,"presetID":"SG"}"#.utf8))
         try check(!legacyRegion.timezoneEnabled && !legacyRegion.localeEnabled && !legacyRegion.languagesEnabled, "old configurations preserve localization opt-in defaults")
+        var multiple = config
+        multiple.programs = [
+            LaunchProgram(name: "第一个", program: engine.probe.path, arguments: "--first\nspace containing argument", directory: ""),
+            LaunchProgram(name: "第二个", program: "/usr/bin/true", arguments: "", directory: "", autoStart: false)
+        ]
+        try store.save(multiple)
+        let restoredPrograms = try store.load()?.programs
+        try check(restoredPrograms == multiple.programs, "multiple programs persist independently")
+        let first = multiple.target(for: multiple.programs[0])
+        let second = multiple.target(for: multiple.programs[1])
+        try check(first.target.program == engine.probe.path && first.target.argumentList == ["--first", "space containing argument"], "per-program arguments preserved")
+        try check(second.target.program == "/usr/bin/true" && second.target.arguments.isEmpty && second.target.mode == .launch, "second launch target is independent")
+        let firstPlan = try LaunchPlan.build(config: first, engine: engine)
+        let secondPlan = try LaunchPlan.build(config: second, engine: engine)
+        try check(firstPlan.targetExecutable?.path == engine.probe.path && secondPlan.targetExecutable?.path == "/usr/bin/true", "each list item builds its own injected launch plan")
+        try check(firstPlan.environment["SPOOF_LIB"] == engine.library.path && secondPlan.environment["SPOOF_LIB"] == engine.library.path, "every program uses the same configured injection library")
+        let legacyData = Data(#"{"version":1,"fields":[],"target":{"mode":"launch","program":"/usr/bin/true","arguments":"--legacy","directory":"","pid":"","processName":"","python":"","verbose":false}}"#.utf8)
+        let legacy = try JSONDecoder().decode(AppConfiguration.self, from: legacyData)
+        try check(legacy.programs.count == 1 && legacy.programs[0].program == "/usr/bin/true" && legacy.programs[0].arguments == "--legacy", "single-program configuration migrates to list")
         let logPermissions = try FileManager.default.attributesOfItem(atPath: session.logURL.path)[.posixPermissions] as? Int
         try check(logPermissions == 0o600, "private log permissions")
         print("PASS: \(checks) checks — generation, validation, atomic persistence, .app resolution, argument handling, and real bundled engine integration")

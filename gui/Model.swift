@@ -278,6 +278,20 @@ enum MACAddressPolicy {
 
 enum TargetMode: String, Codable { case launch, attach }
 
+struct LaunchProgram: Identifiable, Codable, Equatable {
+    var id = UUID()
+    var name = ""
+    var program = ""
+    var arguments = ""
+    var directory = ""
+    var autoStart = true
+    var argumentList: [String] { arguments.components(separatedBy: .newlines).filter { !$0.isEmpty } }
+    var displayName: String {
+        if !name.isEmpty { return name }
+        return URL(fileURLWithPath: program).deletingPathExtension().lastPathComponent
+    }
+}
+
 /* ---- 区域预设 ---- */
 struct RegionPreset: Identifiable, Codable, Equatable {
     var id: String       /* 如 "US", "CN", "JP" */
@@ -447,6 +461,17 @@ struct TargetConfiguration: Codable, Equatable {
     var argumentList: [String] { arguments.components(separatedBy: .newlines).filter { !$0.isEmpty } }
 }
 
+extension AppConfiguration {
+    func target(for program: LaunchProgram) -> AppConfiguration {
+        var copy = self
+        copy.target.mode = .launch
+        copy.target.program = program.program
+        copy.target.arguments = program.arguments
+        copy.target.directory = program.directory
+        return copy
+    }
+}
+
 struct AppConfiguration: Codable, Equatable {
     var version = 1
     var enabled = true
@@ -454,10 +479,11 @@ struct AppConfiguration: Codable, Equatable {
     var target = TargetConfiguration()
     var region = RegionConfig()
     var security = SecurityConfig()
+    var programs: [LaunchProgram] = []
     var savedAt: Date?
 
     enum CodingKeys: String, CodingKey {
-        case version, enabled, fields, target, region, security, savedAt
+        case version, enabled, fields, target, region, security, programs, savedAt
     }
     init(fields: [IdentityField], target: TargetConfiguration = TargetConfiguration(), savedAt: Date? = nil) {
         self.fields = fields
@@ -472,6 +498,10 @@ struct AppConfiguration: Codable, Equatable {
         target = try c.decodeIfPresent(TargetConfiguration.self, forKey: .target) ?? TargetConfiguration()
         region = try c.decodeIfPresent(RegionConfig.self, forKey: .region) ?? RegionConfig()
         security = try c.decodeIfPresent(SecurityConfig.self, forKey: .security) ?? SecurityConfig()
+        programs = try c.decodeIfPresent([LaunchProgram].self, forKey: .programs) ?? []
+        if try c.decodeIfPresent([LaunchProgram].self, forKey: .programs) == nil, !target.program.isEmpty {
+            programs = [LaunchProgram(name: "", program: target.program, arguments: target.arguments, directory: target.directory)]
+        }
         savedAt = try c.decodeIfPresent(Date.self, forKey: .savedAt)
     }
     func encode(to encoder: Encoder) throws {
@@ -482,6 +512,7 @@ struct AppConfiguration: Codable, Equatable {
         try c.encode(target, forKey: .target)
         try c.encode(region, forKey: .region)
         try c.encode(security, forKey: .security)
+        try c.encode(programs, forKey: .programs)
         try c.encode(savedAt, forKey: .savedAt)
     }
 

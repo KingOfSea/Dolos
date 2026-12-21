@@ -35,6 +35,8 @@ final class StudioController: ObservableObject {
     private var runningTargetPID = ""
     let engine: EnginePaths
     @Published var selectedRegion = "US"
+    @Published var selectedProgramID: UUID?
+    private var sessions: [UUID: EngineSession] = [:]
     let store: ConfigurationStore
     /* ---- 配置历史 ---- */
     @Published var history: [ConfigurationStore.HistoryItem] = []
@@ -82,6 +84,7 @@ final class StudioController: ObservableObject {
         config = initial
         saved = initial
         selectedRegion = initial.region.presetID
+        selectedProgramID = initial.programs.first?.id
         /* 初始化同步 SecurityConfig，使得 RegionPreset 的信道设定生效 */
         if initial.region.enabled, let preset = RegionPreset.all.first(where: { $0.id == selectedRegion }) {
             config.security.wifiCountry = preset.id
@@ -198,7 +201,8 @@ final class StudioController: ObservableObject {
     var dirty: Bool { config != saved }
     var activeIndex: Int? { config.fields.firstIndex { $0.id == activeID } }
     var changedCount: Int { config.fields.filter { field in saved.fields.first { $0.id == field.id } != field }.count }
-    var logURL: URL? { session?.logURL }
+    @Published var logURL: URL?
+    var activeLogURL: URL? { logURL ?? session?.logURL }
 
     func generate(_ ids: Set<String>) {
         do {
@@ -241,10 +245,27 @@ final class StudioController: ObservableObject {
         if panel.runModal() == .OK, let url = panel.url {
             do {
                 let resolved = try LaunchPlan.resolveProgram(url.path)
-                config.target.program = url.path
+                if let id = selectedProgramID, let index = config.programs.firstIndex(where: { $0.id == id }) {
+                    config.programs[index].program = url.path
+                    if config.programs[index].name.isEmpty { config.programs[index].name = resolved.deletingPathExtension().lastPathComponent }
+                } else {
+                    let program = LaunchProgram(name: resolved.deletingPathExtension().lastPathComponent, program: url.path)
+                    config.programs.append(program)
+                    selectedProgramID = program.id
+                }
                 message = url.pathExtension.lowercased() == "app" ? "已选择 \(url.lastPathComponent)，入口：\(resolved.lastPathComponent)" : "已选择 \(url.lastPathComponent)。"
             } catch { self.error = error.localizedDescription }
         }
+    }
+    func addProgram() {
+        let program = LaunchProgram(name: "新程序", program: config.target.program)
+        config.programs.append(program)
+        selectedProgramID = program.id
+    }
+    func removeProgram(_ id: UUID) {
+        stopProgram(id)
+        config.programs.removeAll { $0.id == id }
+        if selectedProgramID == id { selectedProgramID = config.programs.first?.id }
     }
     func selectDirectory() {
         let panel = NSOpenPanel()
@@ -252,7 +273,49 @@ final class StudioController: ObservableObject {
         panel.canChooseFiles = false
         panel.canChooseDirectories = true
         panel.allowsMultipleSelection = false
-        if panel.runModal() == .OK { config.target.directory = panel.url?.path ?? "" }
+        if panel.runModal() == .OK, let url = panel.url, let id = selectedProgramID,
+           let index = config.programs.firstIndex(where: { $0.id == id }) {
+            config.programs[index].directory = url.path
+        }
+    }
+    func isProgramRunning(_ id: UUID) -> Bool { sessions[id]?.process.isRunning == true }
+    func stopProgram(_ id: UUID) {
+        sessions[id]?.stop()
+        sessions.removeValue(forKey: id)
+    }
+    func startProgram(_ id: UUID, saving: Bool = true) {
+        guard config.programs.contains(where: { $0.id == id }), !isProgramRunning(id) else { return }
+        do {
+            if saving && !save() { return }
+            guard let savedProgram = config.programs.first(where: { $0.id == id }) else { return }
+            let effective = config.target(for: savedProgram)
+            let plan = try LaunchPlan.build(config: effective, engine: engine)
+            let directory = store.url.deletingLastPathComponent().appendingPathComponent("Logs", isDirectory: true)
+            let session = try EngineSession(plan: plan, mode: .launch, logDirectory: directory)
+            sessions[id] = session
+            logs = session.readLog()
+            logURL = session.logURL
+            selectedProgramID = id
+            message = "正在启动 \(savedProgram.displayName)…"
+            try session.start(input: nil) { [weak self, weak session] code in
+                guard let self, let session, self.sessions[id] === session else { return }
+                self.sessions.removeValue(forKey: id)
+                self.logs = session.readLog()
+                self.logURL = session.logURL
+                self.message = "\(savedProgram.displayName) 已退出（\(code)）"
+            }
+            status = "\(savedProgram.displayName) 运行中 · PID \(session.process.processIdentifier)"
+        } catch {
+            sessions.removeValue(forKey: id)
+            self.error = error.localizedDescription
+        }
+    }
+    func startAutoPrograms() {
+        guard config.programs.contains(where: { $0.autoStart && !isProgramRunning($0.id) }) else { return }
+        if !save() { return }
+        for program in config.programs where program.autoStart && !isProgramRunning(program.id) {
+            startProgram(program.id, saving: false)
+        }
     }
     func selectPython() {
         let panel = NSOpenPanel()
