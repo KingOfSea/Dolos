@@ -472,6 +472,11 @@ static CFPropertyListRef localized_preference(CFStringRef key, CFStringRef app,
                                                CFStringRef user, CFStringRef host)
 {
     char name[64];
+    /* app/user/host 可合法为 NULL（由 CopyAppValue 转入）；交给 CFPreferences
+     * 统一解析 kCFPreferencesCurrentApplication 等常量，不能误当普通字符串。 */
+    if (!app) app = CFSTR("kCFPreferencesCurrentApplication");
+    if (!user) user = CFSTR("kCFPreferencesCurrentUser");
+    if (!host) host = CFSTR("kCFPreferencesAnyHost");
     if (!key || !CFStringGetCString(key, name, sizeof name, kCFStringEncodingUTF8))
         return CFPreferencesCopyValue(key, app, user, host);
     const char *locale = getenv("SPOOF_LOCALE");

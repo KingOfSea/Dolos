@@ -114,13 +114,14 @@ else
 fi
 
 echo "== 9. 进程级语言与时区 =="
-clang -O2 tests/region_probe.c -o gui/build/region_probe -framework CoreFoundation || { echo "区域探针构建失败"; exit 1; }
+clang -O2 tests/region_probe.c -o gui/build/region_probe -framework CoreFoundation -framework SystemConfiguration || { echo "区域探针构建失败"; exit 1; }
 region_out=$(./spoofwrap --timezone America/New_York --locale en_US --languages en-US,zh-Hans-US ./gui/build/region_probe)
 check_eq "CFLocaleCopyCurrent" "$(printf '%s\n' "$region_out" | sed -n 's/^cf_locale=//p')" "en_US"
 check_eq "CFPreferences AppleLocale" "$(printf '%s\n' "$region_out" | sed -n 's/^cf_pref_locale=//p')" "en_US"
 printf '%s\n' "$region_out" | grep -q 'America/New_York' && ok "CFTimeZoneCopyDefault 使用指定时区" || bad "CoreFoundation 时区未覆盖"
 printf '%s\n' "$region_out" | grep -q 'en-US' && printf '%s\n' "$region_out" | grep -q 'zh-Hans-US' && ok "首选语言及顺序已覆盖" || bad "首选语言未覆盖"
 printf '%s\n' "$region_out" | grep -q '^posix_time=.*-0[45]00' && ok "POSIX localtime 使用指定时区" || bad "POSIX 时区未覆盖"
+printf '%s\n' "$region_out" | grep -q '^system_proxy=' && ok "SystemConfiguration 代理查询不会触发偏好空指针" || bad "SystemConfiguration 代理查询失败"
 printf '%s\n' "$region_out"
 
 echo "== 10. 边界与错误处理 =="

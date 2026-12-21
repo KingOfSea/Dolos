@@ -171,14 +171,14 @@ static void install_localization(void) {
     if (locale && *locale) {
         CFStringRef identifier = CFStringCreateWithCString(kCFAllocatorDefault, locale, kCFStringEncodingUTF8);
         if (identifier) {
-            CFPreferencesSetAppValue(CFSTR("AppleLocale"), identifier, CFSTR("kCFPreferencesCurrentApplication"));
+        CFPreferencesSetAppValue(CFSTR("AppleLocale"), identifier, kCFPreferencesCurrentApplication);
             CFRelease(identifier);
         }
     }
     if (languages && *languages) {
         CFStringRef joined = CFStringCreateWithCString(kCFAllocatorDefault, languages, kCFStringEncodingUTF8);
         CFArrayRef items = joined ? CFStringCreateArrayBySeparatingStrings(kCFAllocatorDefault, joined, CFSTR(",")) : NULL;
-        if (items) CFPreferencesSetAppValue(CFSTR("AppleLanguages"), items, CFSTR("kCFPreferencesCurrentApplication"));
+        if (items) CFPreferencesSetAppValue(CFSTR("AppleLanguages"), items, kCFPreferencesCurrentApplication);
         if (items) CFRelease(items);
         if (joined) CFRelease(joined);
     }

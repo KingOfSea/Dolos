@@ -1,4 +1,5 @@
 #include <CoreFoundation/CoreFoundation.h>
+#include <SystemConfiguration/SystemConfiguration.h>
 #include <stdio.h>
 #include <time.h>
 
@@ -33,6 +34,11 @@ int main(void)
     CFTypeRef preference = CFPreferencesCopyAppValue(CFSTR("AppleLocale"), CFSTR("kCFPreferencesCurrentApplication"));
     show("cf_pref_locale", preference);
     if (preference) CFRelease(preference);
+    SCDynamicStoreRef store = SCDynamicStoreCreate(NULL, CFSTR("dolos-region-test"), NULL, NULL);
+    CFTypeRef proxy = store ? SCDynamicStoreCopyProxies(store) : NULL;
+    show("system_proxy", proxy);
+    if (proxy) CFRelease(proxy);
+    if (store) CFRelease(store);
 
     char buffer[128];
     struct tm parts;
