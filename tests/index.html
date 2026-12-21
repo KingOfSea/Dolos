@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<title>Dolos 网页地区读取测试</title>
+<body>
+<p>此页面只读取 JavaScript 的地区、语言和时区，不发起网络请求。</p>
+<script>
+(function () {
+    const now = new Date();
+    const result = {
+        locale: Intl.DateTimeFormat().resolvedOptions().locale,
+        languages: navigator.languages || [navigator.language],
+        timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+        offset: now.getTimezoneOffset(),
+        dateString: now.toString(),
+        userAgent: navigator.userAgent
+    };
+    document.body.textContent = JSON.stringify(result, null, 2);
+    if (window.webkit && window.webkit.messageHandlers) {
+        window.webkit.messageHandlers.regionResult.postMessage(result);
+    }
+}());
+</script>
+</body>
+</html>

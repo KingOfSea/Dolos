@@ -11,3 +11,16 @@ xcrun swiftc -swift-version 5 "$GUI_DIR/Model.swift" "$GUI_DIR/TerminalIntegrati
 "$GUI_DIR/build/terminal-tests" "$ENGINE_DIR"
 python3 "$GUI_DIR/test_terminal.py" "$ENGINE_DIR"
 "$GUI_DIR/.venv/bin/python3" "$GUI_DIR/test_attach.py" "$ENGINE_DIR"
+bash "$GUI_DIR/../tests/build_region_app.sh"
+python3 - "$GUI_DIR/build/analysis/region-app-config.json" <<'PY'
+import json
+import sys
+from pathlib import Path
+source = Path.home() / "Library/Application Support/dolos/config.json"
+data = json.loads(source.read_text())
+data["region"].update(enabled=True, presetID="US", timezoneEnabled=True,
+                      timezoneID="", localeEnabled=True, localeID="",
+                      languagesEnabled=True, languages=[])
+Path(sys.argv[1]).write_text(json.dumps(data))
+PY
+python3 "$GUI_DIR/../tests/test_region_app.py" "$ENGINE_DIR" "$GUI_DIR/build/analysis/region-app-config.json"
