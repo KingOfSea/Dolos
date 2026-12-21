@@ -69,6 +69,13 @@ bash gui/setup-frida.sh         # 在 gui/.venv 中安装 frida
 
 ## spoofwrap 参数
 
+区域预设除销售地区与 Wi-Fi 信道外，还可单独启用进程时区、AppleLocale 和首选语言。终端自动应用与新进程启动均只改变目标进程及其成功继承环境的子进程，不修改本机时区、系统语言或 `/etc/localtime`。关闭这些选项时保留原值。
+
+- POSIX `date`、`locale`、Python、Node 使用启动环境中的 `TZ`、`LANG`、`LC_ALL`。
+- Foundation / CoreFoundation 的 `Locale.current`、`TimeZone.current`、`CFPreferencesCopyAppValue`、`CFLocaleCopyPreferredLanguages` 等读取由引擎覆盖。
+- 时区使用 IANA 标识，例如 `America/New_York`；Locale 使用 `en_US`；语言使用有序 BCP 47 列表，例如 `en-US,zh-Hans-US`。
+- 已运行的进程必须重新启动；直接读取系统文件、其他守护进程或未注入 Helper 的结果不在覆盖范围内。
+
 | 参数 | 环境变量 | 作用 |
 |---|---|---|
 | `-u UUID` | `SPOOF_UUID` | IOPlatformUUID / gethostuuid |
@@ -79,6 +86,9 @@ bash gui/setup-frida.sh         # 在 gui/.venv 中安装 frida
 | `-d DISK_UUID` | `SPOOF_DISK_UUID` | IOMedia UUID / getattrlist(ATTR_VOL_UUID) |
 | `-m MAC` | `SPOOF_MAC` | 各网卡 MAC 的稳定派生种子，不再给所有网卡分配同一地址 |
 | `-i IF=MAC` | `SPOOF_MAC_<if>` | 单网卡显式地址，可重复多次；优先于派生值 |
+| `--timezone ID` | `SPOOF_TIMEZONE`、`TZ` | 目标进程的 IANA 时区 |
+| `--locale ID` | `SPOOF_LOCALE` | 目标进程的 AppleLocale / Locale.current |
+| `--languages LIST` | `SPOOF_LANGUAGES` | 有序首选语言列表，逗号分隔 |
 | `-v` | `SPOOF_VERBOSE=1` | 每次改写打到 stderr |
 
 ## hook 覆盖范围

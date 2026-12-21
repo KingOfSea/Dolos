@@ -89,6 +89,9 @@ static void usage(void)
         "  --model-number NUM      伪造销售型号（如 MRW13）\n"
         "  --regulatory-model NUM  伪造监管型号（如 A2991）\n"
         "  --product-description \"...\" 伪造产品描述\n"
+        "  --timezone ID           进程级 IANA 时区（如 America/New_York）\n"
+        "  --locale ID             进程级 AppleLocale（如 en_US）\n"
+        "  --languages LIST        首选语言，逗号分隔（如 en-US,zh-Hans-US）\n"
         "\n"
         "  Wi-Fi 无线监管与信道:\n"
         "  --wifi-country CODE    伪造 IO80211CountryCode（如 CN、US）\n"
@@ -153,6 +156,7 @@ int main(int argc, char **argv)
     const char *region_info = NULL, *country_of_origin = NULL;
     const char *model_number = NULL, *regulatory_model = NULL;
     const char *product_description = NULL;
+    const char *timezone = NULL, *locale = NULL, *languages = NULL;
     /* Wi-Fi 无线监管与信道 */
     const char *wifi_country = NULL, *wifi_locale = NULL, *wifi_phymodes = NULL;
     int wifi_6ghz = 0, wifi_5ghz_ext = 0;
@@ -248,6 +252,15 @@ int main(int argc, char **argv)
         } else if (strcmp(a, "--product-description") == 0) {
             if (++i >= argc) die("--product-description 缺少参数");
             product_description = argv[i];
+        } else if (strcmp(a, "--timezone") == 0) {
+            if (++i >= argc) die("--timezone 缺少参数");
+            timezone = argv[i];
+        } else if (strcmp(a, "--locale") == 0) {
+            if (++i >= argc) die("--locale 缺少参数");
+            locale = argv[i];
+        } else if (strcmp(a, "--languages") == 0) {
+            if (++i >= argc) die("--languages 缺少参数");
+            languages = argv[i];
         /* Wi-Fi 无线监管与信道 */
         } else if (strcmp(a, "--wifi-country") == 0) {
             if (++i >= argc) die("--wifi-country 缺少参数");
@@ -316,6 +329,11 @@ int main(int argc, char **argv)
     if (model_number && setenv("SPOOF_MODEL_NUMBER", model_number, 1) != 0) die("setenv 失败");
     if (regulatory_model && setenv("SPOOF_REGULATORY_MODEL", regulatory_model, 1) != 0) die("setenv 失败");
     if (product_description && setenv("SPOOF_PRODUCT_DESCRIPTION", product_description, 1) != 0) die("setenv 失败");
+    if (timezone && *timezone) {
+        if (setenv("SPOOF_TIMEZONE", timezone, 1) != 0 || setenv("TZ", timezone, 1) != 0) die("setenv 失败");
+    }
+    if (locale && setenv("SPOOF_LOCALE", locale, 1) != 0) die("setenv 失败");
+    if (languages && setenv("SPOOF_LANGUAGES", languages, 1) != 0) die("setenv 失败");
     /* Wi-Fi 无线监管与信道 */
     if (wifi_country && setenv("SPOOF_WIFI_COUNTRY_CODE", wifi_country, 1) != 0) die("setenv 失败");
     if (wifi_locale && setenv("SPOOF_WIFI_LOCALE", wifi_locale, 1) != 0) die("setenv 失败");

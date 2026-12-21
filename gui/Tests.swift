@@ -3,6 +3,10 @@ import Foundation
 
 @main
 struct StudioTests {
+    static func index(_ fields: [IdentityField], id: String) throws -> Int {
+        guard let index = fields.firstIndex(where: { $0.id == id }) else { throw AppError.message("missing field: \(id)") }
+        return index
+    }
     static var checks = 0
     static func check(_ condition: @autoclosure () -> Bool, _ label: String) throws {
         guard condition() else { throw AppError.message("FAIL: \(label)") }
@@ -37,13 +41,14 @@ struct StudioTests {
         try rejects("atomic generation rejects conflicting constraints") { try invalid.generate(ids: ["uuid", "serial"]) }
         try check(invalid == before, "failed generation must not partially change values")
         invalid = config
-        invalid.fields[6].rule.prefix = "01"
-        try check(invalid.fields[6].ruleError != nil, "multicast MAC rejected")
-        invalid.fields[6].rule.prefix = "00"
-        try check(invalid.fields[6].ruleError != nil, "global MAC prefix rejected")
-        invalid.fields[6].rule.prefix = "06:AA:BB:CC:DD"
-        try invalid.fields[6].generate()
-        try check(invalid.fields[6].valueError == nil, "five-byte prefix supported")
+        let macIndex = try index(config.fields, id: "mac")
+        invalid.fields[macIndex].rule.prefix = "01"
+        try check(invalid.fields[macIndex].ruleError != nil, "multicast MAC rejected")
+        invalid.fields[macIndex].rule.prefix = "00"
+        try check(invalid.fields[macIndex].ruleError != nil, "global MAC prefix rejected")
+        invalid.fields[macIndex].rule.prefix = "06:AA:BB:CC:DD"
+        try invalid.fields[macIndex].generate()
+        try check(invalid.fields[macIndex].valueError == nil, "five-byte prefix supported")
         invalid.fields[1].value = "wrong"
         try check(!invalid.fieldErrors.isEmpty, "manual invalid value rejected")
         let store = ConfigurationStore(url: temporary.appendingPathComponent("config.json"))
@@ -103,6 +108,7 @@ struct StudioTests {
         if exitCode == nil { session.stop(); throw AppError.message("probe timed out") }
         try check(exitCode == 0, "bundled engine launches")
         let failures = StudioController.verify(output: session.readLog(), config: config)
+        if !failures.isEmpty { print(session.readLog()) }
         try check(failures.isEmpty, "all eight GUI fields must reach all probe API paths: \(failures)")
         var macOnly = config
         for index in macOnly.fields.indices { macOnly.fields[index].enabled = macOnly.fields[index].id == "mac" }
@@ -121,7 +127,7 @@ struct StudioTests {
         let names = ["en0", "en1", "en2", "en3", "en4", "en5"]
         let assignments = try MACAddressPolicy.assignments(config: macOnly, names: names)
         try check(Set(assignments.map(\.value)).count == names.count, "interfaces have different derived addresses")
-        try check(MACAddressPolicy.derive(seed: "02:11:22:33:44:55", name: "en7") == "02:DB:A4:2A:88:55", "Swift and C share the independent derivation vector")
+        try check(MACAddressPolicy.derive(seed: "02:11:22:33:44:55", name: "en7") == "02:5F:36:9D:BE:A4", "Swift and C share the independent derivation vector")
         var colliding = macOnly
         let en0Value = try MACAddressPolicy.assignments(config: colliding, names: ["en0"])[0].value
         let explicitIndex = colliding.fields.firstIndex { $0.id == "interface" }!
@@ -137,6 +143,29 @@ struct StudioTests {
         try store.save(optedIn)
         let loadedOptIn = try store.load()
         try check(loadedOptIn?.target.ifconfigMAC == true, "ifconfig choice persists")
+        var localized = config
+        localized.region.enabled = true
+        localized.region.presetID = "US"
+        localized.region.timezoneEnabled = true
+        localized.region.localeEnabled = true
+        localized.region.languagesEnabled = true
+        let localizedEnvironment = localized.environment
+        try check(localizedEnvironment["TZ"] == "America/New_York", "region timezone reaches POSIX child environment")
+        try check(localizedEnvironment["LANG"] == "en_US.UTF-8" && localizedEnvironment["LC_ALL"] == "en_US.UTF-8", "region locale reaches POSIX child environment")
+        try check(localizedEnvironment["SPOOF_TIMEZONE"] == "America/New_York" && localizedEnvironment["SPOOF_LOCALE"] == "en_US", "Foundation timezone and locale configuration reaches engine")
+        try check(localizedEnvironment["SPOOF_LANGUAGES"] == "en-US,zh-Hans-US", "ordered preferred languages reach engine")
+        localized.region.timezoneID = "Europe/London"
+        localized.region.localeID = "en_GB"
+        localized.region.languages = ["en-GB"]
+        try check(localized.environment["TZ"] == "Europe/London" && localized.environment["SPOOF_LOCALE"] == "en_GB", "manual timezone and language override preset")
+        localized.region.timezoneID = "Not/AZone"
+        try rejects("invalid timezone rejected") { _ = try LaunchPlan.build(config: localized, engine: engine) }
+        localized.region.timezoneEnabled = false
+        localized.region.localeEnabled = false
+        localized.region.languagesEnabled = false
+        try check(localized.environment["TZ"] == nil && localized.environment["LANG"] == nil && localized.environment["SPOOF_LOCALE"] == nil, "disabled localization preserves system values")
+        let legacyRegion = try JSONDecoder().decode(RegionConfig.self, from: Data(#"{"enabled":true,"presetID":"SG"}"#.utf8))
+        try check(!legacyRegion.timezoneEnabled && !legacyRegion.localeEnabled && !legacyRegion.languagesEnabled, "old configurations preserve localization opt-in defaults")
         let logPermissions = try FileManager.default.attributesOfItem(atPath: session.logURL.path)[.posixPermissions] as? Int
         try check(logPermissions == 0o600, "private log permissions")
         print("PASS: \(checks) checks — generation, validation, atomic persistence, .app resolution, argument handling, and real bundled engine integration")

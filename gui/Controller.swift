@@ -209,7 +209,7 @@ final class StudioController: ObservableObject {
     }
     @discardableResult func save() -> Bool {
         guard loadFailure == nil else { error = loadFailure; return false }
-        if let error = config.fieldErrors.first { self.error = error; return false }
+        if let error = config.configurationError { self.error = error; return false }
         do {
             _ = try MACAddressPolicy.assignments(config: config)
             var next = config
@@ -365,7 +365,7 @@ final class StudioController: ObservableObject {
         let keys = ["uuid": ["iokit_uuid", "props_uuid", "gethostuuid"],
                          "serial": ["iokit_serial", "iokit_serial_raw"],
                          "mlb": ["iokit_mlb"],
-                         "ecid": ["ecid"],
+                          "ecid": ["ecid=0x"],
                          "model": ["iokit_model", "sysctl_hw_model", "sysctl_hw_machine"],
                          "hostname": ["hostname", "sysctl_hostname"],
                          "disk": ["vol_uuid(/)"],
@@ -380,18 +380,22 @@ final class StudioController: ObservableObject {
                          "bt-mac": ["bt0_mac", "bt_local_mac"]]
         return config.fields.filter(\.enabled).compactMap { field in
             if let expectedKeys = keys[field.id] {
+                if field.id == "ecid" {
+                    return lines.contains("ECID=0X" + field.value.uppercased()) ? nil : field.title
+                }
                 return expectedKeys.allSatisfy { lines.contains(($0 + "=" + field.value).uppercased()) } ? nil : field.title
             }
             let sources = ["IOKITMAC_CREATE:", "IOKITMAC_SEARCH:", "IOKITMAC_PROPS:"]
             let matching = lines.filter { line in sources.contains { line.hasPrefix($0) } }
+            let scopedMatching = matching.filter { !$0.contains(":LOCAL-MAC-ADDRESS=") }
             if field.id == "interface" {
-                let scoped = matching.filter { $0.contains(":" + field.interface.uppercased() + ":") }
+                let scoped = scopedMatching.filter { $0.contains(":" + field.interface.uppercased() + ":") }
                 return sources.allSatisfy { source in scoped.contains { $0.hasPrefix(source) } } &&
                     scoped.allSatisfy { $0.hasSuffix("=" + field.value.uppercased()) || Self.preservedMAC($0) } &&
                     scoped.contains { $0.hasSuffix("=" + field.value.uppercased()) } ? nil : "IOKit 网卡 \(field.interface)（无可验证属性或值不匹配）"
             }
             let override = config.fields.first { $0.id == "interface" && $0.enabled }
-            let defaults = matching.filter { line in override.map { !line.contains(":" + $0.interface.uppercased() + ":") } ?? true }
+            let defaults = scopedMatching.filter { line in override.map { !line.contains(":" + $0.interface.uppercased() + ":") } ?? true }
             func matchesDerived(_ line: String) -> Bool {
                 guard let first = line.split(separator: "=", maxSplits: 1).first else { return false }
                 let parts = first.split(separator: ":")

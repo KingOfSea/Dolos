@@ -85,7 +85,7 @@ struct TerminalIntegration {
         let executable = try program.map { try LaunchPlan.resolveProgram($0).path }
         if executable != nil {
             guard let saved = try ConfigurationStore(url: config).load() else { throw AppError.message("请先在 GUI 中保存配置。") }
-            if let error = saved.fieldErrors.first { throw AppError.message(error) }
+            if let error = saved.configurationError { throw AppError.message(error) }
             for file in ["dolos-run", "spoofwrap", "libspoof.dylib"] {
                 guard fm.isReadableFile(atPath: engine.directory.appendingPathComponent(file).path) else { throw AppError.message("缺少终端运行文件 \(file)，请重新构建应用。") }
             }
@@ -153,7 +153,7 @@ struct TerminalIntegration {
 struct TerminalLaunch {
     static func plan(config: AppConfiguration, engine: EnginePaths, program: String, arguments: [String]) throws -> LaunchPlan {
         try config.validateStructure()
-        if let error = config.fieldErrors.first { throw AppError.message(error) }
+        if let error = config.configurationError { throw AppError.message(error) }
         let resolved: URL
         if program.contains("/") {
             resolved = try LaunchPlan.resolveProgram(URL(fileURLWithPath: (program as NSString).expandingTildeInPath).path)

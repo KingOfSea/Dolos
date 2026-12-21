@@ -358,6 +358,56 @@ struct RegionPreset: Identifiable, Codable, Equatable {
 struct RegionConfig: Codable, Equatable {
     var enabled = false
     var presetID = "US"
+    var timezoneEnabled = false
+    var timezoneID = ""             /* 空 = 跟随地区预设 */
+    var localeEnabled = false
+    var localeID = ""               /* 如 en_US；空 = 跟随地区预设 */
+    var languagesEnabled = false
+    var languages: [String] = []     /* BCP 47；空 = 跟随地区预设 */
+
+    func resolved(_ preset: RegionPreset) -> (timezone: String?, locale: String?, languages: [String]?) {
+        let timezone = timezoneEnabled ? (timezoneID.isEmpty ? preset.timezoneID : timezoneID) : nil
+        let locale = localeEnabled ? (localeID.isEmpty ? preset.localeID : localeID) : nil
+        let languages = languagesEnabled ? (languages.isEmpty ? preset.languages : languages) : nil
+        return (timezone, locale, languages)
+    }
+
+    var posixLocale: String? {
+        guard localeEnabled || languagesEnabled else { return nil }
+        if localeEnabled && !localeID.isEmpty { return localeID }
+        if languagesEnabled, let language = languages.first { return language.replacingOccurrences(of: "-", with: "_") }
+        /* 空自定义值跟随地区预设，不能因无手动输入而丢失 POSIX locale。 */
+        return ""
+    }
+
+    var validationError: String? {
+        guard enabled else { return nil }
+        if timezoneEnabled && !timezoneID.isEmpty && TimeZone(identifier: timezoneID) == nil { return "时区必须是有效的 IANA 标识，例如 America/New_York。" }
+        if localeEnabled && !localeID.isEmpty && !localeID.matches("^[A-Za-z]{2,3}([_-][A-Za-z0-9]{2,8})*$") { return "Locale 格式不正确，例如 en_US 或 zh_SG。" }
+        if languagesEnabled && !languages.isEmpty {
+            let valid = languages.allSatisfy { $0.matches("^[A-Za-z]{2,3}([_-][A-Za-z0-9]{2,8})*$") }
+            if !valid || Set(languages).count != languages.count { return "语言列表须为不重复的 BCP 47 标签，例如 en-US、zh-Hans-SG。" }
+        }
+        return nil
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case enabled, presetID, timezoneEnabled, timezoneID, localeEnabled, localeID, languagesEnabled, languages
+    }
+
+    init() {}
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        enabled = try container.decodeIfPresent(Bool.self, forKey: .enabled) ?? false
+        presetID = try container.decodeIfPresent(String.self, forKey: .presetID) ?? "US"
+        timezoneEnabled = try container.decodeIfPresent(Bool.self, forKey: .timezoneEnabled) ?? false
+        timezoneID = try container.decodeIfPresent(String.self, forKey: .timezoneID) ?? ""
+        localeEnabled = try container.decodeIfPresent(Bool.self, forKey: .localeEnabled) ?? false
+        localeID = try container.decodeIfPresent(String.self, forKey: .localeID) ?? ""
+        languagesEnabled = try container.decodeIfPresent(Bool.self, forKey: .languagesEnabled) ?? false
+        languages = try container.decodeIfPresent([String].self, forKey: .languages) ?? []
+    }
 }
 
 /* 系统与安全：SIP、MDM、Wi-Fi 无线监管/信道 */
@@ -468,6 +518,10 @@ struct AppConfiguration: Codable, Equatable {
         guard region.enabled else { return nil }
         return RegionPreset.all.first { $0.id == region.presetID }
     }
+    var configurationError: String? {
+        if let error = fieldErrors.first { return error }
+        return region.validationError
+    }
     var environment: [String: String] {
         guard enabled else { return [:] }
         var result: [String: String] = [:]
@@ -477,10 +531,23 @@ struct AppConfiguration: Codable, Equatable {
         }
         if let preset = activeRegionPreset {
             result.merge(preset.environment) { _, new in new }
+            let localized = region.resolved(preset)
+            if let timezone = localized.timezone { result["SPOOF_TIMEZONE"] = timezone }
+            if let locale = localized.locale { result["SPOOF_LOCALE"] = locale }
+            if let languages = localized.languages { result["SPOOF_LANGUAGES"] = languages.joined(separator: ",") }
         }
         result.merge(security.environment) { _, new in new }
         if target.ifconfigMAC == true { result["SPOOF_IFCONFIG_MAC"] = "1" }
         if target.verbose { result["SPOOF_VERBOSE"] = "1" }
+        if region.enabled, let preset = activeRegionPreset {
+            let localized = region.resolved(preset)
+            if let timezone = localized.timezone { result["TZ"] = timezone }
+            if let configured = region.posixLocale {
+                let posixLocale = configured.isEmpty ? (localized.locale ?? preset.localeID) : configured
+                result["LANG"] = posixLocale + ".UTF-8"
+                result["LC_ALL"] = posixLocale + ".UTF-8"
+            }
+        }
         return result
     }
     mutating func generate(ids: Set<String>) throws {
@@ -619,7 +686,7 @@ struct LaunchPlan {
         return executable
     }
     static func build(config: AppConfiguration, engine: EnginePaths, attachingPID: Int32? = nil) throws -> LaunchPlan {
-        if let error = config.fieldErrors.first { throw AppError.message(error) }
+        if let error = config.configurationError { throw AppError.message(error) }
         guard config.enabled else { throw AppError.message("总开关已关闭，请先在界面中开启。") }
         guard config.fields.contains(where: \.enabled) else { throw AppError.message("请至少启用一个设备标识字段。") }
         _ = try MACAddressPolicy.assignments(config: config)

@@ -115,6 +115,92 @@ static void swizzle(Class c, SEL sel, IMP imp, void **orig) {
     method_setImplementation(m, imp);
 }
 
+/* Locale/TimeZone 是类簇，必须在具体实现类上替换，不能只改 NSLocale 门面。 */
+static void swizzle_on_class_and_subclasses(Class base, SEL sel, IMP imp, void **orig) {
+    if (!base) return;
+    int count = objc_getClassList(NULL, 0);
+    if (count <= 0) return;
+    Class *classes = (Class *)calloc((size_t)count, sizeof(Class));
+    if (!classes) return;
+    count = objc_getClassList(classes, count);
+    for (int i = 0; i < count; i++) {
+        Class c = classes[i];
+        bool isSubclass = false;
+        for (Class p = c; p; p = class_getSuperclass(p)) {
+            if (p == base) { isSubclass = true; break; }
+        }
+        if (!isSubclass) continue;
+        Method method = class_getInstanceMethod(c, sel);
+        if (method && method_getImplementation(method) != imp) {
+            if (orig && !*orig) *orig = (void *)method_getImplementation(method);
+            method_setImplementation(method, imp);
+        }
+    }
+    free(classes);
+}
+
+static id (*orig_ns_locale_current)(id, SEL);
+static id spoof_ns_locale_current(id self, SEL _cmd) {
+    const char *v = getenv("SPOOF_LOCALE");
+    if (v && *v) {
+        NSString *identifier = [NSString stringWithUTF8String:v];
+        return ((id(*)(id,SEL,id))objc_msgSend)(self, @selector(localeWithLocaleIdentifier:), identifier);
+    }
+    return orig_ns_locale_current ? orig_ns_locale_current(self, _cmd) : nil;
+}
+
+static id (*orig_ns_time_zone_system)(id, SEL);
+static id spoof_ns_time_zone_system(id self, SEL _cmd) {
+    const char *v = getenv("SPOOF_TIMEZONE");
+    if (v && *v) return [NSTimeZone timeZoneWithName:[NSString stringWithUTF8String:v]];
+    return orig_ns_time_zone_system ? orig_ns_time_zone_system(self, _cmd) : nil;
+}
+
+static id (*orig_ns_time_zone_default)(id, SEL);
+static id spoof_ns_time_zone_default(id self, SEL _cmd) {
+    const char *v = getenv("SPOOF_TIMEZONE");
+    if (v && *v) return [NSTimeZone timeZoneWithName:[NSString stringWithUTF8String:v]];
+    return orig_ns_time_zone_default ? orig_ns_time_zone_default(self, _cmd) : nil;
+}
+
+static void install_localization(void) {
+    /* 在 Swift Locale 首次缓存之前覆盖当前应用域的内存偏好。
+     * 不写 defaults 文件，不改系统级设置。 */
+    const char *locale = getenv("SPOOF_LOCALE");
+    const char *languages = getenv("SPOOF_LANGUAGES");
+    if (locale && *locale) {
+        CFStringRef identifier = CFStringCreateWithCString(kCFAllocatorDefault, locale, kCFStringEncodingUTF8);
+        if (identifier) {
+            CFPreferencesSetAppValue(CFSTR("AppleLocale"), identifier, CFSTR("kCFPreferencesCurrentApplication"));
+            CFRelease(identifier);
+        }
+    }
+    if (languages && *languages) {
+        CFStringRef joined = CFStringCreateWithCString(kCFAllocatorDefault, languages, kCFStringEncodingUTF8);
+        CFArrayRef items = joined ? CFStringCreateArrayBySeparatingStrings(kCFAllocatorDefault, joined, CFSTR(",")) : NULL;
+        if (items) CFPreferencesSetAppValue(CFSTR("AppleLanguages"), items, CFSTR("kCFPreferencesCurrentApplication"));
+        if (items) CFRelease(items);
+        if (joined) CFRelease(joined);
+    }
+    if (getenv("SPOOF_LOCALE")) {
+        Class locale = NSClassFromString(@"NSLocale");
+        Method current = class_getClassMethod(locale, @selector(currentLocale));
+        if (current) {
+            orig_ns_locale_current = (void *)method_getImplementation(current);
+            method_setImplementation(current, (IMP)spoof_ns_locale_current);
+        }
+        Method automatic = class_getClassMethod(locale, @selector(autoupdatingCurrentLocale));
+        if (automatic) method_setImplementation(automatic, (IMP)spoof_ns_locale_current);
+    }
+    if (getenv("SPOOF_TIMEZONE")) {
+        Class zone = NSClassFromString(@"NSTimeZone");
+        swizzle(object_getClass(zone), @selector(systemTimeZone), (IMP)spoof_ns_time_zone_system, (void **)&orig_ns_time_zone_system);
+        swizzle(object_getClass(zone), @selector(defaultTimeZone), (IMP)spoof_ns_time_zone_default, (void **)&orig_ns_time_zone_default);
+        swizzle_on_class_and_subclasses(zone, @selector(systemTimeZone), (IMP)spoof_ns_time_zone_system, (void **)&orig_ns_time_zone_system);
+        swizzle_on_class_and_subclasses(zone, @selector(defaultTimeZone), (IMP)spoof_ns_time_zone_default, (void **)&orig_ns_time_zone_default);
+    }
+}
+
 static void install_corewlan(void) {
     Class c = NSClassFromString(@"CWInterface");
     if (!c) return;
@@ -250,5 +336,6 @@ static void install_mdm(void) {
 
 __attribute__((constructor)) static void spoof_objc_init(void) {
     install_corewlan();
+    install_localization();
     install_mdm();
 }

@@ -67,6 +67,14 @@ typedef struct stat spoof_stat_t;
 #include <IOKit/IOKitLib.h>
 #include <CoreFoundation/CoreFoundation.h>
 
+extern CFPropertyListRef CFPreferencesCopyValue(CFStringRef key, CFStringRef applicationID,
+    CFStringRef userName, CFStringRef hostName);
+extern void CFPreferencesSetAppValue(CFStringRef key, CFPropertyListRef value, CFStringRef applicationID);
+extern CFTimeZoneRef CFTimeZoneCopySystem(void);
+extern CFTimeZoneRef CFTimeZoneCopyDefault(void);
+extern CFArrayRef CFLocaleCopyPreferredLanguages(void);
+extern CFLocaleRef _CFLocaleCreateLikeCurrentWithBundleLocalizations(CFArrayRef localizations);
+
 /* SIP 配置查询来自 libsystem_kernel，脚本里 interpose 这两个符号 */
 extern int csr_get_active_config(uint32_t *config);
 extern int csr_check(uint32_t mask);
@@ -149,6 +157,7 @@ static struct {
     char model_number[64];          /* 如 MRW13 */
     char regulatory_model[64];      /* 如 A2991 */
     char product_description[256];  /* 如 MacBook Pro (16-inch, Nov 2023) */
+    char timezone[128];             /* 进程级 IANA 时区，如 America/New_York */
     /* Wi-Fi 无线监管与信道 */
     char wifi_country_code[16];      /* IO80211CountryCode，如 CN */
     char wifi_locale[32];            /* IO80211Locale，如 Unknown */
@@ -180,6 +189,7 @@ static struct {
     int has_model_number;
     int has_regulatory_model;
     int has_product_description;
+    int has_timezone;
     /* Wi-Fi 无线监管 */
     int has_wifi_country_code;
     int has_wifi_locale;
@@ -195,6 +205,22 @@ static struct {
 } g_cfg;
 
 static pthread_once_t g_once = PTHREAD_ONCE_INIT;
+
+static CFArrayRef languages_array(const char *languages)
+{
+    if (!languages || !*languages) return NULL;
+    CFStringRef text = CFStringCreateWithCString(kCFAllocatorDefault, languages, kCFStringEncodingUTF8);
+    if (!text) return NULL;
+    CFArrayRef items = CFStringCreateArrayBySeparatingStrings(kCFAllocatorDefault, text, CFSTR(","));
+    CFRelease(text);
+    return items;
+}
+
+static CFTypeRef locale_string(const char *locale)
+{
+    if (!locale || !*locale) return NULL;
+    return CFStringCreateWithCString(kCFAllocatorDefault, locale, kCFStringEncodingUTF8);
+}
 
 static int parse_mac(const char *s, unsigned char out[6])
 {
@@ -372,6 +398,12 @@ static void load_cfg(void)
         snprintf(g_cfg.product_description, sizeof g_cfg.product_description, "%s", v);
         g_cfg.has_product_description = 1;
     }
+    if ((v = getenv("SPOOF_TIMEZONE")) && *v) {
+        snprintf(g_cfg.timezone, sizeof g_cfg.timezone, "%s", v);
+        g_cfg.has_timezone = 1;
+        /* 在 libSystem 首次读取 TZ 之前设置；后续 date/localtime 会沿用该进程值。 */
+        setenv("TZ", v, 1);
+    }
     /* Wi-Fi 无线监管与信道 */
     if ((v = getenv("SPOOF_WIFI_COUNTRY_CODE")) && *v) {
         snprintf(g_cfg.wifi_country_code, sizeof g_cfg.wifi_country_code, "%s", v);
@@ -431,6 +463,109 @@ static void load_cfg(void)
 static void spoof_init(void)
 {
     pthread_once(&g_once, load_cfg);
+}
+
+/* ---- 进程级语言、地区和时区 ----
+ * 仅覆盖当前进程看到的偏好与 CFTimeZone；不写用户 defaults，不改 /etc/localtime。
+ * LANG/LC_ALL/TZ 由 GUI 在启动时传入，供 date、locale、Python、Node 使用。 */
+static CFPropertyListRef localized_preference(CFStringRef key, CFStringRef app,
+                                               CFStringRef user, CFStringRef host)
+{
+    char name[64];
+    if (!key || !CFStringGetCString(key, name, sizeof name, kCFStringEncodingUTF8))
+        return CFPreferencesCopyValue(key, app, user, host);
+    const char *locale = getenv("SPOOF_LOCALE");
+    const char *languages = getenv("SPOOF_LANGUAGES");
+    if (locale && *locale && strcmp(name, "AppleLocale") == 0)
+        return locale_string(locale);
+    if (languages && *languages && strcmp(name, "AppleLanguages") == 0) {
+        return languages_array(languages);
+    }
+    return CFPreferencesCopyValue(key, app, user, host);
+}
+
+static void my_CFPreferencesSetAppValue(CFStringRef key, CFPropertyListRef value, CFStringRef app)
+{
+    spoof_init();
+    char name[64];
+    if (key && CFStringGetCString(key, name, sizeof name, kCFStringEncodingUTF8)) {
+        const char *locale = getenv("SPOOF_LOCALE");
+        const char *languages = getenv("SPOOF_LANGUAGES");
+        if (locale && *locale && strcmp(name, "AppleLocale") == 0) {
+            CFTypeRef replacement = locale_string(locale);
+            if (replacement) {
+                CFPreferencesSetAppValue(key, replacement, app);
+                CFRelease(replacement);
+            }
+            return;
+        }
+        if (languages && *languages && strcmp(name, "AppleLanguages") == 0) {
+            CFArrayRef replacement = languages_array(languages);
+            if (replacement) {
+                CFPreferencesSetAppValue(key, replacement, app);
+                CFRelease(replacement);
+            }
+            return;
+        }
+    }
+    CFPreferencesSetAppValue(key, value, app);
+}
+
+static CFPropertyListRef my_CFPreferencesCopyAppValue(CFStringRef key, CFStringRef app)
+{
+    spoof_init();
+    return localized_preference(key, app, NULL, NULL);
+}
+
+static CFPropertyListRef my_CFPreferencesCopyValue(CFStringRef key, CFStringRef app,
+    CFStringRef user, CFStringRef host)
+{
+    spoof_init();
+    return localized_preference(key, app, user, host);
+}
+
+static CFTimeZoneRef spoof_timezone(void)
+{
+    CFStringRef name = CFStringCreateWithCString(kCFAllocatorDefault, g_cfg.timezone, kCFStringEncodingUTF8);
+    if (!name) return NULL;
+    CFTimeZoneRef zone = CFTimeZoneCreateWithName(kCFAllocatorDefault, name, true);
+    CFRelease(name);
+    return zone;
+}
+
+static CFTimeZoneRef my_CFTimeZoneCopySystem(void)
+{
+    spoof_init();
+    if (g_cfg.has_timezone) return spoof_timezone();
+    return CFTimeZoneCopySystem();
+}
+
+static CFTimeZoneRef my_CFTimeZoneCopyDefault(void)
+{
+    spoof_init();
+    if (g_cfg.has_timezone) return spoof_timezone();
+    return CFTimeZoneCopyDefault();
+}
+
+static CFArrayRef my_CFBundleCopyLocalizationsForPreferences(CFArrayRef localizations, CFArrayRef preferences)
+{
+    const char *languages = getenv("SPOOF_LANGUAGES");
+    if (languages && *languages) {
+        CFArrayRef replacement = languages_array(languages);
+        if (replacement) return replacement;
+    }
+    return CFBundleCopyLocalizationsForPreferences(localizations, preferences);
+}
+
+static CFArrayRef my_CFLocaleCopyPreferredLanguages(void)
+{
+    spoof_init();
+    const char *languages = getenv("SPOOF_LANGUAGES");
+    if (languages && *languages) {
+        CFArrayRef result = languages_array(languages);
+        if (result) return result;
+    }
+    return CFLocaleCopyPreferredLanguages();
 }
 
 static int mac_for_if(const char *name, unsigned char out[6])
@@ -1459,6 +1594,13 @@ DYLD_INTERPOSE(my_CP_SupportsBootstrapToken,      CP_SupportsBootstrapToken)
 DYLD_INTERPOSE(my_CPHasActivationRecord,          CPHasActivationRecord)
 DYLD_INTERPOSE(my_Apple80211Get,                  Apple80211Get)
 DYLD_INTERPOSE(my_Apple80211CopyValue,            Apple80211CopyValue)
+DYLD_INTERPOSE(my_CFPreferencesCopyAppValue,      CFPreferencesCopyAppValue)
+DYLD_INTERPOSE(my_CFPreferencesCopyValue,         CFPreferencesCopyValue)
+DYLD_INTERPOSE(my_CFPreferencesSetAppValue,       CFPreferencesSetAppValue)
+DYLD_INTERPOSE(my_CFTimeZoneCopySystem,           CFTimeZoneCopySystem)
+DYLD_INTERPOSE(my_CFTimeZoneCopyDefault,          CFTimeZoneCopyDefault)
+DYLD_INTERPOSE(my_CFLocaleCopyPreferredLanguages, CFLocaleCopyPreferredLanguages)
+DYLD_INTERPOSE(my_CFBundleCopyLocalizationsForPreferences, CFBundleCopyLocalizationsForPreferences)
 DYLD_INTERPOSE(my_open,               open)
 DYLD_INTERPOSE(my_stat,               stat)
 DYLD_INTERPOSE(my_lstat,             lstat)

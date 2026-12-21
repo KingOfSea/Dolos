@@ -113,7 +113,17 @@ else
     ok "ioreg 未泄漏真实 UUID"
 fi
 
-echo "== 9. 边界与错误处理 =="
+echo "== 9. 进程级语言与时区 =="
+clang -O2 tests/region_probe.c -o gui/build/region_probe -framework CoreFoundation || { echo "区域探针构建失败"; exit 1; }
+region_out=$(./spoofwrap --timezone America/New_York --locale en_US --languages en-US,zh-Hans-US ./gui/build/region_probe)
+check_eq "CFLocaleCopyCurrent" "$(printf '%s\n' "$region_out" | sed -n 's/^cf_locale=//p')" "en_US"
+check_eq "CFPreferences AppleLocale" "$(printf '%s\n' "$region_out" | sed -n 's/^cf_pref_locale=//p')" "en_US"
+printf '%s\n' "$region_out" | grep -q 'America/New_York' && ok "CFTimeZoneCopyDefault 使用指定时区" || bad "CoreFoundation 时区未覆盖"
+printf '%s\n' "$region_out" | grep -q 'en-US' && printf '%s\n' "$region_out" | grep -q 'zh-Hans-US' && ok "首选语言及顺序已覆盖" || bad "首选语言未覆盖"
+printf '%s\n' "$region_out" | grep -q '^posix_time=.*-0[45]00' && ok "POSIX localtime 使用指定时区" || bad "POSIX 时区未覆盖"
+printf '%s\n' "$region_out"
+
+echo "== 10. 边界与错误处理 =="
 # 非法 MAC：应只警告，不影响其它 hook，进程正常退出
 out=$(./spoofwrap -m "not-a-mac" -u "$FAKE_UUID" ./probe 2>/dev/null)
 [ "$(printf '%s\n' "$out" | sed -n 's/^iokit_uuid=//p')" = "$FAKE_UUID" ] \

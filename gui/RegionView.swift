@@ -23,8 +23,8 @@ struct RegionPage: View {
         HStack(spacing: 0) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
-                    heading("区域伪装", "一键切换设备销售地区与产地标识。")
-                    retainBanner("仅覆盖 IOKit 设备树中的地区字段", "不影响系统语言、时区和网络配置。")
+                    heading("区域伪装", "统一设置地区、进程时区和语言。")
+                    retainBanner("仅改变注入进程读取到的值", "不修改本机时区、系统语言或网络配置；重新启动目标进程后生效。")
 
                     /* 开关 */
                     HStack {
@@ -52,11 +52,42 @@ struct RegionPage: View {
                                     store.config.security.wifi5GHzExt = preset.wifi5GHzExt
                                     store.config.security.wifi6GHz = preset.wifi6GHz
                                 }
-                                store.message = "已选择「\(RegionPreset.all.first { $0.id == newID }?.name ?? "")」的区域标识配置（含 Wi-Fi 信道绑定）。"
+                                store.message = "已选择地区及 Wi-Fi 信道预设；时区和语言按下方开关生效。"
                             }
                         }
 
                         if let preset {
+                            group {
+                                Text("进程时区").fontWeight(.semibold)
+                                Toggle("让目标进程使用所选时区", isOn: $store.config.region.timezoneEnabled)
+                                if store.config.region.timezoneEnabled {
+                                    TextField("IANA 时区；留空跟随地区预设", text: $store.config.region.timezoneID)
+                                        .textFieldStyle(.roundedBorder)
+                                    Text("当前值：\(store.config.region.timezoneID.isEmpty ? preset.timezoneID : store.config.region.timezoneID)")
+                                        .font(.caption).foregroundStyle(.secondary)
+                                }
+                            }
+
+                            group {
+                                Text("进程语言与地区格式").fontWeight(.semibold)
+                                Toggle("覆盖 AppleLocale / Locale.current", isOn: $store.config.region.localeEnabled)
+                                if store.config.region.localeEnabled {
+                                    TextField("如 en_US；留空跟随地区预设", text: $store.config.region.localeID)
+                                        .textFieldStyle(.roundedBorder)
+                                }
+                                Toggle("覆盖 AppleLanguages / preferredLanguages", isOn: $store.config.region.languagesEnabled)
+                                if store.config.region.languagesEnabled {
+                                    TextField("语言列表；留空跟随地区预设", text: Binding(
+                                        get: { store.config.region.languages.joined(separator: ",") },
+                                        set: { store.config.region.languages = $0.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty } }
+                                    )).textFieldStyle(.roundedBorder)
+                                }
+                                Text("语言示例：en-US,zh-Hans-US。会同时设置进程 LANG / LC_ALL，供 date、locale、Python、Node 等程序使用。")
+                                    .font(.caption).foregroundStyle(.secondary)
+                                Text("当前语言：\((store.config.region.languages.isEmpty ? preset.languages : store.config.region.languages).joined(separator: ", "))")
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
+
                             Divider()
 
                             /* 覆盖的字段列表（只读） */
@@ -80,8 +111,8 @@ struct RegionPage: View {
 
                             /* 参考信息 */
                             VStack(alignment: .leading, spacing: 6) {
-                                Text("参考信息（不参与注入）").fontWeight(.semibold)
-                                Text("以下为对应地区的典型系统设置，仅供参考。实际注入仅覆盖上方标识字段。")
+                                Text("地区预设").fontWeight(.semibold)
+                                Text("时区和语言只有开启对应开关后才注入；RegionCode 仅供参考。")
                                     .font(.caption).foregroundStyle(.secondary)
 
                                 VStack(alignment: .leading, spacing: 4) {
@@ -112,8 +143,8 @@ struct RegionPage: View {
                     Text("地区标识是同地区同型号多台设备共享的属性，修改它不会削弱设备唯一标识的保护效果。伪装的目的是打破「某地区某型号」的统计特征，而不是制造单台唯一性。")
                         .font(.caption).foregroundStyle(.secondary)
                     Divider()
-                    Text("覆盖方式").font(.callout).fontWeight(.semibold)
-                    Text("通过 libspoof 在 IOKit 设备树属性读取层替换对应的 CFData 值。与序列号、UUID 等字段共存于同一注入流程。")
+                    Text("进程级覆盖").font(.callout).fontWeight(.semibold)
+                    Text("通过 TZ / LANG / LC_ALL 覆盖 POSIX 程序，并在 libspoof 中覆盖 Foundation / CoreFoundation 的地区、语言和时区读取。不会写入系统偏好或修改 /etc/localtime。")
                         .font(.caption).foregroundStyle(.secondary)
                 }.frame(maxWidth: .infinity, alignment: .leading).padding(22)
             }.frame(width: 280).background(panelColor)
