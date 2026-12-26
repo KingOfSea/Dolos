@@ -35,7 +35,6 @@ final class StudioController: ObservableObject {
     var running: Bool { sessions[utilityID] != nil }
     var selectedMode: TargetMode? { selectedLogID.flatMap { sessions[$0]?.mode } }
     @Published var processes: [ProcessChoice] = []
-    @Published var showProcesses = false
     @Published var terminalName = "claude"
     @Published var terminalProgram = "/opt/homebrew/bin/claude"
     @Published var terminalBindings: [TerminalBinding] = []
@@ -54,7 +53,8 @@ final class StudioController: ObservableObject {
     @Published var selectedHistory: Set<String> = []
     static let historyPageSize = 10
 
-    init(engine: EnginePaths = .bundled, configURL: URL? = nil, terminalIntegration: TerminalIntegration = .standard) {
+    init(engine: EnginePaths = .bundled, configURL: URL? = nil, terminalIntegration: TerminalIntegration = .standard,
+         readOriginalsOnOpen: Bool = true) {
         self.engine = engine
         self.terminalIntegration = terminalIntegration
         let override = ProcessInfo.processInfo.environment["DOLOS_CONFIG"]
@@ -91,7 +91,7 @@ final class StudioController: ObservableObject {
         message = firstRun ? "首次启动：已生成并保存初始值。以后启动不会重新生成。" : "已载入上次保存的配置。"
         if failure != nil { message = "配置读取失败，保存已禁用。" }
         else if let problem = initial.configurationError { message = "已保留原配置，请检查：" + problem }
-        refreshRealValues()
+        if readOriginalsOnOpen { refreshRealValues() }
         refreshHistory()
     }
 
@@ -108,17 +108,26 @@ final class StudioController: ObservableObject {
         let end = min(start + Self.historyPageSize, history.count)
         return Array(history[start..<end])
     }
-    /* 切换到指定历史配置（当前配置会自动被保存为历史） */
-    func applyHistory(_ item: ConfigurationStore.HistoryItem) {
+    func applyHistory(_ item: ConfigurationStore.HistoryItem, asDraft: Bool = false) {
         guard loadFailure == nil else { error = loadFailure; return }
         do {
-            let loaded = try store.loadHistory(item.name)
+            var loaded = try store.loadHistory(item.name)
             var snapshot = config
             snapshot.savedAt = Date()
-            try persist(loaded, snapshot: snapshot)
+            if asDraft {
+                if dirty {
+                    try store.saveHistory(snapshot)
+                    refreshHistory()
+                }
+                loaded.savedAt = saved.savedAt
+                config = loaded
+                message = "已载入历史草稿，主配置未更改。可撤销或保存。"
+            } else {
+                try persist(loaded, snapshot: snapshot)
+                message = "已切换并保存历史配置 \(item.displayName)。"
+            }
             resetSelection()
             refreshRealValues()
-            message = "已切换并保存历史配置 \(item.displayName)。"
         } catch { self.error = error.localizedDescription }
     }
     func deleteHistory(names: Set<String>) {
@@ -135,8 +144,30 @@ final class StudioController: ObservableObject {
         deleteHistory(names: all)
     }
 
-    /// 运行 probe 获取真机值，填充到各字段的 realValue。
+    // Original values are a read-only session snapshot, never part of saved settings.
+    @Published private(set) var readingOriginals = false
+    @Published private(set) var originalReadFailed = false
+    private var interfaceValues: [String: String] = [:]
+    private var originalRequest = UUID()
+
+    func originalAddress(_ name: String) -> String {
+        if readingOriginals { return "读取中…" }
+        if originalReadFailed { return "读取失败" }
+        return interfaceValues[name] ?? "未提供"
+    }
+
+    func originalValue(for field: IdentityField) -> String {
+        if field.id == "mac" { return "派生种子，无单一原值" }
+        if readingOriginals { return "读取中…" }
+        if originalReadFailed { return "读取失败" }
+        if field.id == "interface" { return originalAddress(field.interface) }
+        return field.realValue ?? "未提供"
+    }
+
     func refreshRealValues() {
+        let request = UUID()
+        originalRequest = request
+        readingOriginals = true
         let probe = engine.probe
         let ids = config.fields.map(\.id)
         let environment = LaunchPlan.cleanEnvironment
@@ -147,22 +178,46 @@ final class StudioController: ObservableObject {
             let pipe = Pipe()
             p.standardOutput = pipe
             p.standardError = FileHandle.nullDevice
-            do { try p.run() }
-            catch { return }
-            let data = pipe.fileHandleForReading.readDataToEndOfFile()
-            p.waitUntilExit()
-            let lines = String(decoding: data, as: UTF8.self).split(separator: "\n")
-            let values = ids.reduce(into: [String: String]()) { result, id in
-                result[id] = IdentityField.extractProbeValue(id: id, lines: lines)
-            }
-            DispatchQueue.main.async {
-                guard let self else { return }
+            var values: [String: String] = [:], interfaces: [String: String] = [:]
+            do {
+                try p.run()
+                let timeout = DispatchWorkItem { if p.isRunning { p.terminate() } }
+                DispatchQueue.global().asyncAfter(deadline: .now() + 10, execute: timeout)
+                defer { timeout.cancel() }
+                let data = pipe.fileHandleForReading.readDataToEndOfFile()
+                p.waitUntilExit()
+                if p.terminationStatus == 0 {
+                    let lines = String(decoding: data, as: UTF8.self).split(separator: "\n")
+                    for id in ids { values[id] = IdentityField.extractProbeValue(id: id, lines: lines) }
+                    for line in lines where line.hasPrefix("getifaddrs:") {
+                        let pair = line.dropFirst("getifaddrs:".count).split(separator: "=", maxSplits: 1)
+                        if pair.count == 2 { interfaces[String(pair[0])] = pair[1].uppercased() }
+                    }
+                }
+            } catch { /* Report failure in the snapshot, without affecting editing. */ }
+            DispatchQueue.main.async { [values, interfaces] in
+                guard let self, self.originalRequest == request else { return }
+                self.interfaceValues = interfaces
                 var fields = self.config.fields
                 for i in fields.indices { fields[i].realValue = values[fields[i].id] }
                 self.config.fields = fields
+                self.originalReadFailed = values.isEmpty && interfaces.isEmpty
+                self.readingOriginals = false
             }
         }
     }
+
+    func revealConfiguration() {
+        let url = store.url.standardizedFileURL
+        if FileManager.default.fileExists(atPath: url.path) {
+            NSWorkspace.shared.activateFileViewerSelecting([url])
+        } else {
+            let folder = url.deletingLastPathComponent()
+            if !NSWorkspace.shared.open(folder) { error = "无法打开配置目录：\(folder.path)" }
+            else { message = "配置文件尚不存在，已打开配置目录。" }
+        }
+    }
+
     func refreshTerminalBindings() {
         do { terminalBindings = try terminalIntegration.bindings() }
         catch { self.error = error.localizedDescription }
@@ -234,8 +289,7 @@ final class StudioController: ObservableObject {
         } catch { self.error = error.localizedDescription; return false }
     }
     private func resetSelection() {
-        verifiedPID = ""
-        verifiedIdentity = ""
+        clearVerification()
         if !config.programs.contains(where: { $0.id == selectedProgramID }) {
             selectedProgramID = config.programs.first?.id
         }
@@ -252,9 +306,9 @@ final class StudioController: ObservableObject {
     }
     func selectProgram(replacing id: UUID? = nil) {
         let panel = NSOpenPanel()
-        panel.title = "选择目标程序"
+        panel.title = id == nil ? "添加程序" : "更换程序"
         panel.message = "可以选择 .app 应用或可执行文件；选择 App 后自动识别入口程序。"
-        panel.prompt = "选择程序"
+        panel.prompt = id == nil ? "添加" : "更换"
         panel.canChooseDirectories = false
         panel.canChooseFiles = true
         panel.allowsMultipleSelection = false
@@ -284,7 +338,7 @@ final class StudioController: ObservableObject {
             config.programs.append(program)
             selectedProgramID = program.id
         }
-        message = "已选择 \(url.lastPathComponent)，入口为 \(resolved.lastPathComponent)。"
+        message = (id == nil ? "已添加 " : "已更换为 ") + url.lastPathComponent + "，保存后保留修改。"
     }
     func removeProgram(_ id: UUID) {
         if isProgramRunning(id) { message = "已从列表移除，进程仍在运行。可从运行日志停止。" }
@@ -411,20 +465,57 @@ final class StudioController: ObservableObject {
             return ProcessChoice(id: pid, name: String(parts[1]), identity: "")
         }.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
     }
-    func chooseProcess(_ process: ProcessChoice) {
-        config.target.pid = String(process.id)
-        config.target.processName = process.name
-        confirmPID()
-        showProcesses = false
+    var hasVerifiedSelection: Bool {
+        !verifiedPID.isEmpty && verifiedPID == config.target.pid && !verifiedIdentity.isEmpty
     }
-    func confirmPID() {
-        guard let pid = Int32(config.target.pid), pid > 0, pid != getpid(), kill(pid, 0) == 0 else { error = "PID 无效、已退出或没有访问权限。"; return }
-        let identity = ps(["-p", String(pid), "-o", "lstart=,comm="])
-        guard !identity.isEmpty else { error = "无法读取该进程，请刷新后重新选择。"; return }
-        verifiedPID = String(pid)
+
+    private func clearVerification() {
+        verifiedPID = ""
+        verifiedIdentity = ""
+    }
+
+    func selectProcessEntry(_ pid: String) {
+        guard pid != config.target.pid,
+              let entry = config.target.listedProcesses.first(where: { $0.pid == pid }) else { return }
+        clearVerification()
+        config.target.selectEntry(entry)
+        message = "已选择 PID \(pid)，请重新核对。"
+    }
+
+    func removeProcessEntry(_ pid: String) {
+        if pid == config.target.pid { clearVerification() }
+        config.target.removeEntry(pid)
+        message = "已从列表移除该条目，不影响运行中的进程。"
+    }
+
+    // Validate before modifying the draft. Cancelling or a failed lookup leaves the list intact.
+    func editProcessEntry(pid input: String, name: String, replacing oldPID: String? = nil) throws {
+        guard let pid = Int32(input.trimmingCharacters(in: .whitespacesAndNewlines)), pid > 0,
+              pid != getpid(), kill(pid, 0) == 0 else {
+            throw AppError.message("PID 无效、已退出或没有访问权限。")
+        }
+        let key = String(pid)
+        let identity = ps(["-p", key, "-o", "lstart=,comm="])
+        guard !identity.isEmpty else { throw AppError.message("无法读取该进程，请刷新后重新选择。") }
+        let label = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let entry = ProcessEntry(pid: key, name: label.isEmpty ? ps(["-p", key, "-o", "comm="]) : label)
+        if oldPID == nil, config.target.listedProcesses.contains(where: { $0.pid == key }) {
+            selectProcessEntry(key)
+            clearVerification()
+            message = "PID \(key) 已在列表中，已选中原条目，请核对后再连接。"
+            return
+        }
+        try config.target.putEntry(entry, replacing: oldPID)
+        verifiedPID = key
         verifiedIdentity = identity
-        if config.target.processName.isEmpty { config.target.processName = ps(["-p", String(pid), "-o", "comm="]) }
-        message = "已核对 PID \(pid)：\(config.target.processName)"
+        message = "已核对 PID \(key)：\(entry.name)"
+    }
+
+    func confirmPID() {
+        clearVerification()
+        do {
+            try editProcessEntry(pid: config.target.pid, name: config.target.processName, replacing: config.target.pid)
+        } catch { self.error = error.localizedDescription }
     }
     func run(probe: Bool = false) {
         guard loadFailure == nil else { return }

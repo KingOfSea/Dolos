@@ -6,14 +6,14 @@ unset DOLOS_CONFIG
 GUI_DIR="$(cd "$(dirname "$0")" && pwd)"
 ENGINE_DIR="$GUI_DIR/../dist/Dolos.app/Contents/Resources/Engine"
 mkdir -p "$GUI_DIR/build"
-xcrun swiftc -swift-version 5 "$GUI_DIR/Model.swift" "$GUI_DIR/TerminalIntegration.swift" "$GUI_DIR/Controller.swift" "$GUI_DIR/ControllerTests.swift" \
+xcrun swiftc -swift-version 5 -import-objc-header "$GUI_DIR/../region_locale.h" "$GUI_DIR/Model.swift" "$GUI_DIR/TerminalIntegration.swift" "$GUI_DIR/Controller.swift" "$GUI_DIR/ControllerTests.swift" \
   -framework AppKit -o "$GUI_DIR/build/controller-tests"
 "$GUI_DIR/build/controller-tests"
-xcrun swiftc -swift-version 5 "$GUI_DIR/Model.swift" "$GUI_DIR/TerminalIntegration.swift" "$GUI_DIR/Controller.swift" "$GUI_DIR/Tests.swift" \
+xcrun swiftc -swift-version 5 -import-objc-header "$GUI_DIR/../region_locale.h" "$GUI_DIR/Model.swift" "$GUI_DIR/TerminalIntegration.swift" "$GUI_DIR/Controller.swift" "$GUI_DIR/Tests.swift" \
   -framework AppKit -o "$GUI_DIR/build/model-tests"
 REGION_CONFIG="$GUI_DIR/build/analysis/region-app-config.json"
 "$GUI_DIR/build/model-tests" "$ENGINE_DIR" "$REGION_CONFIG"
-xcrun swiftc -swift-version 5 "$GUI_DIR/Model.swift" "$GUI_DIR/TerminalIntegration.swift" "$GUI_DIR/TerminalTests.swift" \
+xcrun swiftc -swift-version 5 -import-objc-header "$GUI_DIR/../region_locale.h" "$GUI_DIR/Model.swift" "$GUI_DIR/TerminalIntegration.swift" "$GUI_DIR/TerminalTests.swift" \
   -o "$GUI_DIR/build/terminal-tests"
 "$GUI_DIR/build/terminal-tests" "$ENGINE_DIR"
 python3 "$GUI_DIR/test_terminal.py" "$ENGINE_DIR"

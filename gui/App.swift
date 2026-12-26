@@ -9,7 +9,14 @@ final class StudioDelegate: NSObject, NSApplicationDelegate {
         if let flag = CommandLine.arguments.firstIndex(of: "--smoke-test"), flag + 1 < CommandLine.arguments.count {
             let root = URL(fileURLWithPath: CommandLine.arguments[flag + 1], isDirectory: true)
             let terminal = TerminalIntegration(root: root.appendingPathComponent("Terminal"), rc: root.appendingPathComponent(".zshrc"))
-            model = StudioController(configURL: root.appendingPathComponent("config.json"), terminalIntegration: terminal)
+            model = StudioController(configURL: root.appendingPathComponent("config.json"), terminalIntegration: terminal,
+                                     readOriginalsOnOpen: false)
+            let demo = ["uuid":"7642C803-47FE-448C-8F25-9083C084D19E",
+                        "serial":"DEMO00001234", "mlb":"BOARD0000000001", "model":"Mac14,6",
+                        "ecid":"0123456789ABCDEF", "hostname":"sample.local", "disk":"8741278A-50E6-4E77-9057-C3B57F222201"]
+            for i in model.config.fields.indices {
+                model.config.fields[i].realValue = demo[model.config.fields[i].id]
+            }
         } else {
             model = StudioController()
         }
@@ -35,6 +42,9 @@ final class StudioDelegate: NSObject, NSApplicationDelegate {
         let saveItem = NSMenuItem(title: "保存配置", action: #selector(saveConfiguration), keyEquivalent: "s")
         saveItem.target = self
         fileMenu.addItem(saveItem)
+        let revealItem = NSMenuItem(title: "在 Finder 中显示配置", action: #selector(revealConfiguration), keyEquivalent: "")
+        revealItem.target = self
+        fileMenu.addItem(revealItem)
         fileItem.submenu = fileMenu
         menu.addItem(fileItem)
         let editItem = NSMenuItem()
@@ -54,6 +64,7 @@ final class StudioDelegate: NSObject, NSApplicationDelegate {
         }
     }
     @objc private func saveConfiguration() { controller?.save() }
+    @objc private func revealConfiguration() { controller?.revealConfiguration() }
     private func runSmokeTest(window: NSWindow, model: StudioController, directory: URL) {
         window.appearance = NSAppearance(named: .aqua)
         func capture(_ name: String) throws {
@@ -73,10 +84,23 @@ final class StudioDelegate: NSObject, NSApplicationDelegate {
             NSApp.stop(nil)
             exit(success ? 0 : 1)
         }
+        func captureCompact(_ pages: ArraySlice<String>) {
+            guard let page = pages.first else { finish(true, "All seven native views, region artwork, save/revert and bundled probe passed."); return }
+            if page == "region" {
+                model.config.setRegionEnabled(true)
+                model.config.selectRegion("SG")
+            }
+            model.page = page
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                do { try capture(page + "-dark-compact"); captureCompact(pages.dropFirst()) }
+                catch { finish(false, error.localizedDescription) }
+            }
+        }
         do { try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true) }
         catch { finish(false, error.localizedDescription); return }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
             do {
+                guard RegionPreset.artwork.count == RegionPreset.all.count else { throw AppError.message("地区插画不完整") }
                 try capture("fields")
                 let original = model.config.fields
                 model.config.target.arguments = "--example\nspace containing argument"
@@ -86,38 +110,53 @@ final class StudioDelegate: NSObject, NSApplicationDelegate {
                 guard model.config.target.arguments == "--example\nspace containing argument" else { throw AppError.message("UI revert failed") }
                 model.config.target.arguments = ""
                 guard model.save() else { throw AppError.message("UI save failed") }
-                model.page = "process"
+                model.config.setRegionEnabled(true)
+                model.config.selectRegion("JP")
+                model.config.region.timezoneEnabled = true
+                model.config.region.localeEnabled = true
+                model.config.region.languagesEnabled = true
+                model.page = "region"
             } catch { finish(false, error.localizedDescription); return }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
-                do { try capture("process") }
-                catch { finish(false, error.localizedDescription); return }
-                for index in model.config.fields.indices { model.config.fields[index].enabled = true }
-                model.run(probe: true)
-                let deadline = Date().addingTimeInterval(15)
-                func checkResult() {
-                    if model.running && Date() < deadline { DispatchQueue.main.asyncAfter(deadline: .now() + 0.2, execute: checkResult); return }
-                    guard !model.running, model.status.hasPrefix("验证通过") else { finish(false, model.status + " " + (model.error ?? "")); return }
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
-                        do {
-                            try capture("logs")
-                            window.appearance = NSAppearance(named: .darkAqua)
-                            window.setContentSize(NSSize(width: 840, height: 640))
-                            model.page = "process"
-                        } catch { finish(false, error.localizedDescription); return }
+                do {
+                    try capture("region")
+                    model.revert()
+                    model.page = "process"
+                } catch { finish(false, error.localizedDescription); return }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+                    do { try capture("process") }
+                    catch { finish(false, error.localizedDescription); return }
+                    for index in model.config.fields.indices { model.config.fields[index].enabled = true }
+                    model.run(probe: true)
+                    let deadline = Date().addingTimeInterval(15)
+                    func checkResult() {
+                        if model.running && Date() < deadline { DispatchQueue.main.asyncAfter(deadline: .now() + 0.2, execute: checkResult); return }
+                        guard !model.running, model.status.hasPrefix("验证通过") else { finish(false, model.status + " " + (model.error ?? "")); return }
                         DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
                             do {
-                                try capture("process-dark-compact")
-                                model.page = "terminal"
-                                DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
-                                    do { try capture("terminal-dark-compact"); finish(true, "Native views including terminal settings rendered; save/revert and bundled probe passed.") }
-                                    catch { finish(false, error.localizedDescription) }
+                                try capture("logs")
+                                window.appearance = NSAppearance(named: .darkAqua)
+                                window.setContentSize(NSSize(width: 840, height: 640))
+                                model.page = "process"
+                            } catch { finish(false, error.localizedDescription); return }
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+                                do {
+                                    try capture("process-dark-compact")
+                                    model.page = "terminal"
+                                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+                                        do {
+                                            try capture("terminal-dark-compact")
+                                            captureCompact(["fields", "history", "security", "region"][...])
+                                        }
+                                        catch { finish(false, error.localizedDescription) }
+                                    }
                                 }
+                                catch { finish(false, error.localizedDescription) }
                             }
-                            catch { finish(false, error.localizedDescription) }
                         }
                     }
+                    checkResult()
                 }
-                checkResult()
             }
         }
     }
@@ -154,47 +193,67 @@ struct DolosApp {
 }
 
 let panelColor = Color(nsColor: .controlBackgroundColor)
-let pageColor = Color(nsColor: .windowBackgroundColor)
+let pageColor = Color(nsColor: NSColor(name: nil) { appearance in
+    appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+        ? NSColor(srgbRed: 0.078, green: 0.098, blue: 0.133, alpha: 1)
+        : NSColor(srgbRed: 0.968, green: 0.972, blue: 0.984, alpha: 1)
+})
 
 struct StudioView: View {
     @ObservedObject var store: StudioController
     @AppStorage("appearance") private var appearance = "system"
+    @State private var processEditor: ProcessEditorRequest?
+    @State private var fieldQuery = ""
+    @State private var fieldFilter = 0
+    @State private var selecting = false
+    @State private var hideOriginals = false
+    @State private var inspecting = false
+    @State private var showChanges = false
+    @State private var reviewItem: ConfigurationStore.HistoryItem?
+    @State private var removeNames = Set<String>()
+    @Environment(\.colorScheme) private var scheme
+
+    private static let sections = [
+        ("配置", [("fields", "设备标识", "touchid"), ("region", "区域与语言", "globe"), ("security", "系统与安全", "lock.shield")]),
+        ("运行", [("process", "进程与启动", "macwindow"), ("terminal", "终端自动应用", "terminal"), ("logs", "运行日志", "list.bullet.rectangle")]),
+        ("管理", [("history", "配置历史", "clock.arrow.circlepath")])
+    ]
     var body: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 8) {
-                navButton("设备标识", symbol: "touchid", page: "fields")
-                navButton("区域伪装", symbol: "globe", page: "region")
-                navButton("系统与安全", symbol: "lock.shield", page: "security")
-                navButton("进程与启动", symbol: "macwindow", page: "process")
-                navButton("终端自动应用", symbol: "command", page: "terminal")
-                navButton("运行日志", symbol: "terminal", page: "logs")
-                navButton("配置历史", symbol: "clock.arrow.circlepath", page: "history")
-                Spacer()
-                appearanceMenu
-                Toggle("总开关", isOn: $store.config.enabled)
-                    .toggleStyle(.switch)
-                    .controlSize(.small)
-                    .help("关闭并保存后，新启动的程序直接运行。已运行的进程不会改变。")
-                if !store.config.enabled {
-                    Text("⚠️ 已关闭").font(.caption).foregroundStyle(.red)
+        GeometryReader { size in
+            HStack(spacing: 0) {
+                sidebar(compact: size.size.width < 1000)
+                Divider()
+                VStack(spacing: 0) {
+                    toolbar
+                    Divider()
+                    if let failure = store.loadFailure {
+                        Label(failure, systemImage: "exclamationmark.triangle")
+                            .foregroundStyle(.red).textSelection(.enabled).padding(12)
+                    }
+                    Group {
+                        switch store.page {
+                        case "fields": identityPage
+                        case "region": regionPage
+                        case "security": securityPage
+                        case "process": processPage
+                        case "terminal": terminalPage
+                        case "history": historyPage
+                        default: logsPage
+                        }
+                    }.frame(maxWidth: .infinity, maxHeight: .infinity)
+                    Divider()
+                    HStack(spacing: 8) {
+                        Image(systemName: "info.circle")
+                        Text(store.message).lineLimit(2).help(store.message)
+                        Spacer()
+                        if let date = store.saved.savedAt {
+                            Text("上次保存 " + date.formatted(date: .omitted, time: .shortened))
+                        }
+                        Divider().frame(height: 12)
+                        quickActions
+                    }.font(.caption).foregroundStyle(.secondary).padding(.horizontal, 20).padding(.vertical, 8)
                 }
-            }.padding(.horizontal, 24).padding(.vertical, 12)
-            Divider()
-            if let failure = store.loadFailure {
-                Label(failure, systemImage: "exclamationmark.triangle").foregroundStyle(.red).padding()
-                Button("在 Finder 中显示配置文件") { NSWorkspace.shared.activateFileViewerSelecting([store.store.url]) }.padding(.bottom)
             }
-            Group {
-                if store.page == "fields" { identityPage }
-                else if store.page == "region" { regionPage }
-                else if store.page == "security" { securityPage }
-                else if store.page == "process" { processPage }
-                else if store.page == "terminal" { terminalPage }
-                else if store.page == "history" { historyPage }
-                else { logsPage }
-            }.frame(maxWidth: .infinity, maxHeight: .infinity)
-            Divider()
-            footer
         }
         .background(pageColor)
         .onChange(of: appearance) { applyAppearance($0) }
@@ -202,113 +261,159 @@ struct StudioView: View {
         .alert("操作未完成", isPresented: Binding(get: { store.error != nil }, set: { if !$0 { store.error = nil } })) {
             Button("好", role: .cancel) { store.error = nil }
         } message: { Text(store.error ?? "") }
-        .sheet(isPresented: $store.showProcesses) { processSheet }
-    }
-    private var appearanceMenu: some View {
-        Menu {
-            Button { appearance = "light" } label: { Label("日间模式", systemImage: "sun.max") }
-            Button { appearance = "dark" } label: { Label("夜间模式", systemImage: "moon") }
-            Button { appearance = "system" } label: { Label("跟随系统", systemImage: "circle.lefthalf.filled") }
-        } label: {
-            Image(systemName: appearance == "dark" ? "moon.fill" : appearance == "light" ? "sun.max.fill" : "circle.lefthalf.filled")
-                .padding(.horizontal, 8).padding(.vertical, 6)
+        .sheet(item: $processEditor) { request in
+            ProcessEntryEditor(store: store, original: request.entry)
         }
-        .menuStyle(.borderlessButton)
-        .fixedSize()
-        .help("切换外观：日间 / 夜间 / 跟随系统")
+        .sheet(isPresented: $inspecting) {
+            if let index = store.activeIndex {
+                VStack(spacing: 0) {
+                    RuleInspector(store: store, index: index).id(store.activeID)
+                    Divider()
+                    HStack {
+                        Text("应用规则后，请在主窗口保存配置。").font(.caption).foregroundStyle(.secondary)
+                        Spacer()
+                        Button("完成") { inspecting = false }.keyboardShortcut(.defaultAction)
+                    }.padding()
+                }.frame(width: 420, height: 540)
+            }
+        }
+        .sheet(item: $reviewItem) { item in
+            SnapshotReview(store: store, item: item)
+        }
+        .confirmationDialog("删除所选的 \(removeNames.count) 份历史配置？",
+            isPresented: Binding(get: { !removeNames.isEmpty }, set: { if !$0 { removeNames = [] } }),
+            titleVisibility: .visible) {
+            Button("删除", role: .destructive) { store.deleteHistory(names: removeNames) }
+            Button("取消", role: .cancel) { }
+        } message: { Text("此操作无法撤销，不会删除当前配置。") }
     }
+
+    private func sidebar(compact: Bool) -> some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 10) {
+                Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 38, height: 38)
+                if !compact { Text("Dolos").font(.system(size: 23, weight: .bold)); Spacer() }
+            }.padding(.horizontal, compact ? 0 : 10).padding(.vertical, 19)
+            ForEach(Self.sections, id: \.0) { section in
+                VStack(alignment: .leading, spacing: 3) {
+                    if !compact {
+                        Text(section.0).font(.caption.weight(.medium)).foregroundStyle(.secondary)
+                            .padding(.horizontal, 12).padding(.bottom, 4)
+                    }
+                    ForEach(section.1, id: \.0) { page in
+                        let active = store.page == page.0
+                        Button { store.page = page.0 } label: {
+                            HStack(spacing: 10) {
+                                Image(systemName: page.2).font(.system(size: 16)).frame(width: 22)
+                                if !compact { Text(page.1).font(.system(size: 14, weight: active ? .semibold : .regular)) }
+                            }.padding(.horizontal, 10)
+                                .frame(maxWidth: .infinity, minHeight: 38, alignment: compact ? .center : .leading)
+                                .foregroundStyle(active ? Color.accentColor : Color.primary.opacity(0.82))
+                                .background(active ? Color.accentColor.opacity(0.14) : .clear, in: RoundedRectangle(cornerRadius: 9))
+                                .contentShape(Rectangle())
+                        }.buttonStyle(.plain).help(page.1).accessibilityLabel(page.1).accessibilityIdentifier("nav-\(page.0)")
+                    }
+                }.padding(.bottom, compact ? 10 : 19)
+            }
+            Spacer(minLength: 0)
+            Divider()
+            let layout = compact ? AnyLayout(VStackLayout(spacing: 4)) : AnyLayout(HStackLayout())
+            layout {
+                Text("总开关").font(compact ? .caption : .body)
+                if !compact { Spacer() }
+                Toggle("总开关", isOn: $store.config.enabled).labelsHidden().toggleStyle(.switch).controlSize(.small)
+                    .help("关闭并保存后，新启动的程序直接运行。已运行的进程不会改变。")
+            }.padding(.vertical, 12).padding(.horizontal, 6)
+            layout {
+                ForEach([("light","sun.max","日间"), ("dark","moon","夜间"), ("system","desktopcomputer","跟随系统")], id: \.0) { option in
+                    Button { appearance = option.0 } label: {
+                        Image(systemName: option.1).frame(maxWidth: .infinity, minHeight: 25)
+                            .background(appearance == option.0 ? panelColor : Color.clear, in: RoundedRectangle(cornerRadius: 6))
+                            .contentShape(Rectangle())
+                    }.buttonStyle(.plain).help(option.2).accessibilityLabel(option.2)
+                }
+            }.padding(3).background(Color.secondary.opacity(0.09), in: RoundedRectangle(cornerRadius: 8))
+        }.padding(.horizontal, compact ? 9 : 13).padding(.bottom, 14)
+            .frame(width: compact ? 66 : 186)
+            .background(scheme == .dark ? Color(red: 0.10, green: 0.12, blue: 0.16) : Color(red: 0.925, green: 0.944, blue: 0.97))
+    }
+
+    private var pendingPrograms: Int {
+        store.config.programs.filter { $0.autoStart && !$0.program.isEmpty && !store.isProgramRunning($0.id) }.count
+    }
+
+    private var quickActions: some View {
+        Menu("快捷操作") {
+            Button("验证设备标识") { store.run(probe: true) }
+                .disabled(store.running || store.loadFailure != nil || !store.config.canVerify)
+            if !["terminal", "region", "security"].contains(store.page) {
+                if store.config.target.mode == .launch {
+                    Button("保存并启动已启用项（\(pendingPrograms)）") { store.run() }
+                        .disabled(store.loadFailure != nil || pendingPrograms == 0)
+                } else {
+                    Button("保存并连接") { store.run() }
+                        .disabled(!canConnect)
+                }
+            }
+        }.menuStyle(.borderlessButton).fixedSize()
+    }
+
+    private var changeLabels: [String] {
+        var changes = [String]()
+        let a = store.config, b = store.saved
+        if a.enabled != b.enabled { changes.append("总开关") }
+        if a.fields != b.fields { changes.append("设备标识 · \(store.changedCount) 项") }
+        if a.region != b.region { changes.append("区域与语言") }
+        if a.security != b.security { changes.append("系统与安全") }
+        if a.target != b.target || a.programs != b.programs { changes.append("进程与启动") }
+        return changes
+    }
+    private var toolbar: some View {
+        HStack(spacing: 13) {
+            if let section = Self.sections.first(where: { $0.1.contains { $0.0 == store.page } }),
+               let current = section.1.first(where: { $0.0 == store.page }) {
+                Text(section.0).foregroundStyle(.secondary)
+                Image(systemName: "chevron.right").font(.caption2).foregroundStyle(.secondary)
+                Text(current.1).fontWeight(.medium)
+            }
+            Spacer(minLength: 2)
+            if !store.config.enabled { Text("已关闭").font(.caption).foregroundStyle(.orange) }
+            Button { store.revealConfiguration() } label: { Label("在 Finder 中显示配置", systemImage: "folder") }
+                .buttonStyle(.borderless).help(store.store.url.path).accessibilityIdentifier("reveal-config")
+            Divider().frame(height: 16)
+            if store.dirty {
+                Button { showChanges.toggle() } label: {
+                    HStack(spacing: 5) { Circle().fill(.orange).frame(width: 7, height: 7); Text("未保存的修改") }
+                }.buttonStyle(.plain).popover(isPresented: $showChanges) {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("待保存的修改").font(.headline)
+                        ForEach(changeLabels, id: \.self) { Text($0) }
+                        Divider()
+                        Button("撤销全部修改") { showChanges = false; store.revert() }
+                    }.padding().frame(width: 210)
+                }
+            } else {
+                Text(store.loadFailure == nil ? "已保存" : "读取失败").foregroundStyle(.secondary)
+            }
+            Button("撤销") { store.revert() }.disabled(!store.dirty).help("撤销所有页面未保存的修改")
+            Button("保存配置") { store.save() }.buttonStyle(.borderedProminent)
+                .disabled(!store.dirty || store.loadFailure != nil).help("保存配置  ⌘S")
+        }.padding(.horizontal, 20).frame(height: 54).background(panelColor)
+    }
+
     private func applyAppearance(_ value: String) {
         switch value {
         case "light": NSApp.appearance = NSAppearance(named: .aqua)
         case "dark": NSApp.appearance = NSAppearance(named: .darkAqua)
-        default: NSApp.appearance = nil   // 跟随系统
+        default: NSApp.appearance = nil
         }
     }
-    private func navButton(_ name: String, symbol: String, page: String) -> some View {
-        Button { store.page = page } label: {
-            Label(name, systemImage: symbol).padding(.horizontal, 12).padding(.vertical, 7)
-                .background(store.page == page ? Color.accentColor.opacity(0.12) : .clear, in: RoundedRectangle(cornerRadius: 7))
-                .foregroundStyle(store.page == page ? Color.accentColor : .primary)
-        }.buttonStyle(.plain).accessibilityIdentifier("nav-\(page)")
-    }
+
     private var identityPage: some View {
-        HStack(spacing: 0) {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 18) {
-                    HStack {
-                        heading("设备标识", "按规则生成，由你决定何时更新。")
-                        Spacer()
-                        Button { store.generate(Set(store.config.fields.filter(\.enabled).map(\.id))) } label: { Label("全部生成", systemImage: "shuffle") }
-                            .help("重新生成全部启用字段；关闭的字段保持原值。")
-                    }
-                    retainBanner("启动时沿用上次保存的值", "只有点击生成或手动编辑，标识值才会改变。")
-                    HStack {
-                        Text("设备与网络标识").fontWeight(.semibold)
-                        Spacer()
-                        Text("关闭的字段保持目标进程原值").font(.caption).foregroundStyle(.secondary)
-                    }
-                    VStack(spacing: 0) {
-                        ForEach(store.config.fields.indices, id: \.self) { index in
-                            fieldRow(index)
-                            if index < store.config.fields.count - 1 { Divider() }
-                        }
-                    }.background(panelColor, in: RoundedRectangle(cornerRadius: 10))
-                        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.secondary.opacity(0.16)))
-                    HStack {
-                        Toggle("选择全部启用字段", isOn: Binding(get: {
-                            let enabled = Set(store.config.fields.filter(\.enabled).map(\.id))
-                            return !enabled.isEmpty && enabled.isSubset(of: store.selected)
-                        }, set: { yes in store.selected = yes ? Set(store.config.fields.filter(\.enabled).map(\.id)) : [] }))
-                        Spacer()
-                        Button("生成选中项（\(store.selected.intersection(Set(store.config.fields.filter(\.enabled).map(\.id))).count)）") { store.generate(store.selected) }
-                            .disabled(store.selected.intersection(Set(store.config.fields.filter(\.enabled).map(\.id))).isEmpty)
-                    }.font(.caption)
-                }.padding(24)
-            }
-            Divider()
-            if let index = store.activeIndex {
-                RuleInspector(store: store, index: index).id(store.activeID).frame(width: 280)
-            }
-        }
+        IdentityPage(store: store, query: $fieldQuery, filter: $fieldFilter, selecting: $selecting,
+                     inspecting: $inspecting, hideOriginals: $hideOriginals)
     }
-    private func fieldRow(_ index: Int) -> some View {
-        let field = store.config.fields[index]
-        return HStack(alignment: .top, spacing: 10) {
-            Toggle("", isOn: Binding(get: { store.selected.contains(field.id) }, set: { value in
-                if value { store.selected.insert(field.id) } else { store.selected.remove(field.id) }
-            })).labelsHidden().disabled(!field.enabled).padding(.top, 3)
-            VStack(alignment: .leading, spacing: 7) {
-                HStack {
-                    Text(field.id == "interface" ? "\(field.interface) · MAC 地址" : field.title).fontWeight(.semibold)
-                    if store.saved.fields.first(where: { $0.id == field.id }) != field { Text("已修改").font(.caption2).foregroundStyle(.orange) }
-                    Spacer(minLength: 4)
-                    Toggle("启用", isOn: $store.config.fields[index].enabled).toggleStyle(.switch).controlSize(.mini)
-                }
-                Text(field.subtitle).font(.caption2).foregroundStyle(.secondary)
-                TextField("标识值", text: $store.config.fields[index].value)
-                    .font(.system(size: 12, design: .monospaced)).textFieldStyle(.roundedBorder)
-                    .disabled(!field.enabled).accessibilityIdentifier("field-\(field.id)")
-                if let real = field.realValue, !real.isEmpty, field.enabled {
-                    HStack(spacing: 4) {
-                        Text("原值")
-                            .font(.system(size: 10, design: .monospaced))
-                            .foregroundStyle(.secondary)
-                        Text(real)
-                            .font(.system(size: 12, design: .monospaced))
-                            .foregroundStyle(.secondary)
-                            .textSelection(.enabled)
-                    }
-                }
-                HStack {
-                    Text(field.summary).font(.caption2).foregroundStyle(.secondary).lineLimit(2)
-                    Spacer(minLength: 5)
-                    Button("规则") { store.activeID = field.id }
-                    Button("生成") { store.activeID = field.id; store.generate([field.id]) }.disabled(!field.enabled)
-                }.controlSize(.small)
-                if field.enabled, let error = field.valueError { Text(error).font(.caption).foregroundStyle(.red) }
-            }
-        }.padding(14).background(store.activeID == field.id ? Color.accentColor.opacity(0.07) : .clear)
-    }
+
     private var macBehavior: some View {
         group {
             Toggle("替换 ifconfig 输出中的 MAC", isOn: Binding(
@@ -324,7 +429,12 @@ struct StudioView: View {
                     ForEach(addresses) { address in
                         HStack {
                             Text(address.name).frame(width: 80, alignment: .leading)
-                            Text(address.value).textSelection(.enabled)
+                            VStack(alignment: .leading) {
+                                if !hideOriginals {
+                                    Text("原值  " + store.originalAddress(address.name)).foregroundStyle(.secondary)
+                                }
+                                Text("配置  " + address.value)
+                            }.textSelection(.enabled)
                             Spacer()
                         }.font(.system(.caption, design: .monospaced)).padding(.vertical, 2)
                     }
@@ -388,121 +498,191 @@ struct StudioView: View {
             }.textFieldStyle(.roundedBorder).padding(24).frame(maxWidth: 850, alignment: .leading)
         }.onAppear { store.refreshTerminalBindings() }
     }
+    private var canConnect: Bool {
+        store.hasVerifiedSelection && !store.running && store.loadFailure == nil && store.config.canVerify
+    }
+
+    private var addingProgram: Bool { store.config.target.mode == .launch }
+
     private var processPage: some View {
-        HStack(spacing: 0) {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 18) {
-                    heading("进程与启动", "管理多个程序，单独或批量启动。")
-                    retainBanner(store.config.usesEngine ? "新启动的程序使用保存的设置" : "新启动的程序将直接运行", "每个程序独立保存路径、参数和工作目录；不修改本机其他进程。")
-                    Picker("目标进程", selection: $store.config.target.mode) {
-                        Text("启动新进程").tag(TargetMode.launch)
-                        Text("已有进程").tag(TargetMode.attach)
-                    }.pickerStyle(.segmented).accessibilityIdentifier("target-mode")
-                    if store.config.target.mode == .launch {
-                        group {
-                            HStack {
-                                Text("程序列表（\(store.config.programs.count)）").fontWeight(.semibold)
-                                Spacer()
-                                Button("选择程序…") { store.selectProgram() }.accessibilityIdentifier("choose-program")
-                                Button("启动已启用项") { store.startAutoPrograms() }
-                                    .disabled(store.config.programs.filter(\.autoStart).isEmpty)
-                            }
-                            if store.config.programs.isEmpty {
-                                Text("点击「选择程序…」添加 .app 或可执行文件。").foregroundStyle(.secondary)
-                            } else {
-                                ForEach($store.config.programs) { $program in
-                                    VStack(alignment: .leading, spacing: 10) {
-                                        HStack {
-                                            TextField("显示名称", text: $program.name)
-                                            Toggle("批量启动", isOn: $program.autoStart).toggleStyle(.checkbox).disabled(program.program.isEmpty)
-                                            if store.isProgramRunning(program.id) {
-                                                Button("停止", role: .destructive) { store.stopProgram(program.id) }
-                                            } else {
-                                                Button("启动") { store.startProgram(program.id) }.disabled(program.program.isEmpty)
-                                                    .buttonStyle(.borderedProminent)
-                                            }
-                                            Button("移除", role: .destructive) { store.removeProgram(program.id) }
-                                        }
-                                        HStack {
-                                            Text(program.program.isEmpty ? "尚未选择程序" : program.program)
-                                                .font(.caption).textSelection(.enabled).lineLimit(2)
-                                            Spacer()
-                                            if store.runLogs.contains(where: { $0.id == program.id }) {
-                                                Button("日志") { store.showLog(program.id) }
-                                            }
-                                            Button("更换程序…") { store.selectProgram(replacing: program.id) }
-                                                .disabled(store.isProgramRunning(program.id))
-                                        }
-                                        TextField("启动参数，每行一项", text: $program.arguments, axis: .vertical)
-                                            .lineLimit(2...4)
-                                        HStack {
-                                            TextField("工作目录（可选）", text: $program.directory)
-                                            Button("选择…") { store.selectedProgramID = program.id; store.selectDirectory() }
-                                        }
-                                    }
-                                    .padding(12)
-                                    .background(store.selectedProgramID == program.id ? Color.accentColor.opacity(0.08) : Color.secondary.opacity(0.05), in: RoundedRectangle(cornerRadius: 8))
-                                    .onTapGesture { store.selectedProgramID = program.id }
-                                }
-                            }
-                            Text("「启动已启用项」会启动勾选了「批量启动」且尚未运行的程序。移除列表项不会结束进程。")
-                                .font(.caption).foregroundStyle(.secondary)
-                        }
-                    } else {
-                        group {
-                            caption("目标进程")
-                            HStack {
-                                TextField("PID", text: $store.config.target.pid).frame(maxWidth: 120)
-                                Button("选择进程…") { store.refreshProcesses(); store.showProcesses = true }
-                                Button("核对 PID") { store.confirmPID() }
-                            }
-                            Text(store.verifiedPID == store.config.target.pid && !store.verifiedPID.isEmpty ? "已核对当前进程" : "进程重启后 PID 会改变；每次打开应用后需重新核对。")
-                                .font(.caption).foregroundStyle(.secondary)
-                            caption("进程名称")
-                            TextField("选择进程后自动填写", text: $store.config.target.processName)
-                            caption("已安装 frida 的 Python")
-                            HStack {
-                                TextField("Python 可执行文件路径", text: $store.config.target.python)
-                                Button("选择…") { store.selectPython() }
-                            }
-                            Text("附加模式使用 Frida。依赖缺失或系统拒绝连接时，具体原因会显示在运行日志中。")
-                                .font(.caption).foregroundStyle(.secondary)
-                        }
-                    }
-                    macBehavior
-                    group {
-                        Toggle("记录详细日志", isOn: $store.config.target.verbose)
-                        Text("查看字段读取与替换情况。日志保存在本机，可在「运行日志」中查看。").font(.caption).foregroundStyle(.secondary)
-                    }
-                }.textFieldStyle(.roundedBorder).padding(24)
-            }
-            Divider()
-            ScrollView {
-                VStack(alignment: .leading, spacing: 20) {
-                    Label("配置摘要", systemImage: "list.clipboard").fontWeight(.semibold)
-                    Text(store.config.target.mode == .launch ? "启动新进程" : "连接已有进程").font(.title3).fontWeight(.semibold)
-                    if store.config.target.mode == .launch {
-                        detail("已配置程序", "\(store.config.programs.count) 个")
-                        detail("批量启动", "\(store.config.programs.filter(\.autoStart).count) 个")
-                        detail("正在运行", "\(store.config.programs.filter { store.isProgramRunning($0.id) }.count) 个")
-                        if let selected = store.config.programs.first(where: { $0.id == store.selectedProgramID }) {
-                            detail("当前程序", selected.displayName)
-                            detail("启动参数", selected.argumentList.isEmpty ? "无" : selected.argumentList.joined(separator: "\n"))
-                            detail("工作目录", selected.directory.isEmpty ? "程序所在目录" : selected.directory)
-                        }
-                    } else {
-                        detail("目标 PID", store.config.target.pid.isEmpty ? "尚未指定" : store.config.target.pid)
-                        detail("进程名称", store.config.target.processName)
-                    }
-                    detail("设备标识", "使用设备标识页中启用的 \(store.config.fields.filter(\.enabled).count) 个字段，不自动重新生成。")
-                    detail("详细日志", store.config.target.verbose ? "开启" : "关闭")
+        GeometryReader { area in
+            HStack(spacing: 0) {
+                VStack(spacing: 0) {
+                    HStack(spacing: 12) {
+                        Picker("目标进程", selection: $store.config.target.mode) {
+                            Text("启动新进程").tag(TargetMode.launch)
+                            Text("已有进程").tag(TargetMode.attach)
+                        }.labelsHidden().pickerStyle(.segmented).frame(width: 218)
+                            .accessibilityIdentifier("target-mode")
+                        Spacer()
+                        Button {
+                            if addingProgram { store.selectProgram() }
+                            else { processEditor = ProcessEditorRequest(entry: nil) }
+                        } label: {
+                            Label(addingProgram ? "添加程序" : "添加进程", systemImage: "plus")
+                        }.buttonStyle(.borderedProminent).controlSize(.large)
+                            .accessibilityIdentifier(addingProgram ? "choose-program" : "add-process")
+                            .help(addingProgram ? "向列表追加程序，保留已有设置" : "从列表选择进程，或手动输入 PID")
+                    }.padding(.horizontal, 20).padding(.vertical, 16)
                     Divider()
-                    Text("程序列表会随配置保存。总开关关闭时直接运行原程序。").font(.caption).foregroundStyle(.secondary)
-                    Text("受系统保护的程序可能拒绝注入；本应用不会修改程序签名或系统安全设置。").font(.caption).foregroundStyle(.secondary)
-                }.frame(maxWidth: .infinity, alignment: .leading).padding(22)
-            }.frame(width: 280).background(panelColor)
+                    ScrollViewReader { proxy in
+                        ScrollView {
+                            VStack(alignment: .leading, spacing: 16) {
+                                if addingProgram { launchList } else { processList }
+                                macBehavior
+                                group {
+                                    Toggle("记录详细日志", isOn: $store.config.target.verbose)
+                                    Text("查看字段读取与替换情况。日志保存在本机，可在「运行日志」中查看。").font(.caption).foregroundStyle(.secondary)
+                                }
+                            }.textFieldStyle(.roundedBorder).padding(20)
+                        }
+                        .id(store.config.target.mode)
+                        .onChange(of: store.config.programs.map(\.id)) { ids in
+                            guard addingProgram, let id = ids.last, id == store.selectedProgramID else { return }
+                            withAnimation { proxy.scrollTo(id, anchor: .center) }
+                        }
+                        .onChange(of: store.config.target.pid) { pid in
+                            guard !addingProgram, !pid.isEmpty else { return }
+                            withAnimation { proxy.scrollTo(pid) }
+                        }
+                    }
+                }
+                Divider()
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 20) {
+                        Label("配置摘要", systemImage: "list.clipboard").fontWeight(.semibold)
+                        Text(store.config.target.mode == .launch ? "启动新进程" : "连接已有进程").font(.title3).fontWeight(.semibold)
+                        if store.config.target.mode == .launch {
+                            detail("已配置程序", "\(store.config.programs.count) 个")
+                            detail("批量启动", "\(store.config.programs.filter(\.autoStart).count) 个")
+                            detail("正在运行", "\(store.config.programs.filter { store.isProgramRunning($0.id) }.count) 个")
+                            if let selected = store.config.programs.first(where: { $0.id == store.selectedProgramID }) {
+                                detail("当前程序", selected.displayName)
+                                detail("启动参数", selected.argumentList.isEmpty ? "无" : selected.argumentList.joined(separator: "\n"))
+                                detail("工作目录", selected.directory.isEmpty ? "程序所在目录" : selected.directory)
+                            }
+                        } else {
+                            detail("进程条目", "\(store.config.target.listedProcesses.count) 个")
+                            detail("目标 PID", store.config.target.pid.isEmpty ? "尚未指定" : store.config.target.pid)
+                            detail("进程名称", store.config.target.processName)
+                        }
+                        detail("设备标识", "使用设备标识页中启用的 \(store.config.fields.filter(\.enabled).count) 个字段，不自动重新生成。")
+                        detail("详细日志", store.config.target.verbose ? "开启" : "关闭")
+                        Divider()
+                        Text(addingProgram ? "程序列表会随配置保存。总开关关闭时直接运行原程序。" : "进程列表会随配置保存。添加条目不会自动连接。").font(.caption).foregroundStyle(.secondary)
+                        Text("受系统保护的程序可能拒绝注入；本应用不会修改程序签名或系统安全设置。").font(.caption).foregroundStyle(.secondary)
+                    }.frame(maxWidth: .infinity, alignment: .leading).padding(22)
+                }.frame(width: area.size.width < 850 ? 208 : 248).background(panelColor)
+            }
         }
     }
+    private var launchList: some View {
+        group {
+            HStack {
+                Text("程序列表（\(store.config.programs.count)）").font(.headline)
+                Spacer()
+                let pending = pendingPrograms
+                Button((store.dirty ? "保存并启动 " : "启动 ") + "\(pending) 项") { store.startAutoPrograms() }
+                    .disabled(pending == 0 || store.loadFailure != nil)
+                    .accessibilityIdentifier("run-target")
+            }
+            if store.config.programs.isEmpty {
+                Text("点击右上角「添加程序」选择 .app 或可执行文件。").foregroundStyle(.secondary)
+            } else {
+                ForEach($store.config.programs) { $program in
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack {
+                            TextField("显示名称", text: $program.name)
+                            Toggle("批量启动", isOn: $program.autoStart).toggleStyle(.checkbox).disabled(program.program.isEmpty)
+                            if store.isProgramRunning(program.id) {
+                                Button("停止", role: .destructive) { store.stopProgram(program.id) }
+                            } else {
+                                Button(store.dirty ? "保存并启动" : "启动") { store.startProgram(program.id) }.disabled(program.program.isEmpty)
+                                    .buttonStyle(.borderedProminent)
+                            }
+                            Button("移除", role: .destructive) { store.removeProgram(program.id) }
+                        }
+                        HStack {
+                            Text(program.program.isEmpty ? "尚未选择程序" : program.program)
+                                .font(.caption).textSelection(.enabled).lineLimit(2)
+                            Spacer()
+                            if store.runLogs.contains(where: { $0.id == program.id }) {
+                                Button("日志") { store.showLog(program.id) }
+                            }
+                            Button("更换程序…") { store.selectProgram(replacing: program.id) }
+                                .disabled(store.isProgramRunning(program.id))
+                        }
+                        TextField("启动参数，每行一项", text: $program.arguments, axis: .vertical)
+                            .lineLimit(2...4)
+                        HStack {
+                            TextField("工作目录（可选）", text: $program.directory)
+                            Button("选择…") { store.selectedProgramID = program.id; store.selectDirectory() }
+                        }
+                    }
+                    .padding(12)
+                    .background(store.selectedProgramID == program.id ? Color.accentColor.opacity(0.08) : Color.secondary.opacity(0.05), in: RoundedRectangle(cornerRadius: 8))
+                    .onTapGesture { store.selectedProgramID = program.id }
+                    .id(program.id)
+                }
+            }
+            Text("批量操作仅启动已勾选且尚未运行的程序。移除列表项不会结束进程。")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+    }
+
+    private var processList: some View {
+        let entries = store.config.target.listedProcesses
+        return VStack(alignment: .leading, spacing: 16) {
+            group {
+                HStack {
+                    Text("进程列表（\(entries.count)）").font(.headline)
+                    Spacer()
+                    Button("核对 PID") { store.confirmPID() }.disabled(entries.isEmpty)
+                    Button("保存并连接") { store.run() }
+                        .disabled(!canConnect).accessibilityIdentifier("run-target")
+                }
+                if entries.isEmpty {
+                    Text("点击右上角「添加进程」，选择运行中的进程或手动输入 PID。")
+                        .foregroundStyle(.secondary).padding(.vertical, 10)
+                }
+                ForEach(entries) { entry in
+                    let selected = store.config.target.pid == entry.pid
+                    HStack(spacing: 10) {
+                        Button { store.selectProcessEntry(entry.pid) } label: {
+                            HStack(spacing: 10) {
+                                Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                                    .foregroundStyle(selected ? Color.accentColor : .secondary)
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(entry.name.isEmpty ? "未命名进程" : entry.name)
+                                        .fontWeight(.medium).lineLimit(1).truncationMode(.middle)
+                                    Text("PID " + (entry.pid.isEmpty ? "未填写" : entry.pid) + (selected && store.hasVerifiedSelection ? " · 已核对" : " · 待核对"))
+                                        .font(.caption).foregroundStyle(.secondary)
+                                }
+                                Spacer(minLength: 0)
+                            }.contentShape(Rectangle())
+                        }.buttonStyle(.plain).help(entry.name)
+                        Button("编辑") { processEditor = ProcessEditorRequest(entry: entry) }
+                        Button("移除", role: .destructive) { store.removeProcessEntry(entry.pid) }
+                    }.padding(12)
+                        .background(selected ? Color.accentColor.opacity(0.09) : Color.secondary.opacity(0.05),
+                                    in: RoundedRectangle(cornerRadius: 8))
+                        .id(entry.pid)
+                }
+                Text("每次只连接选中的进程。切换条目或重新打开应用后，请重新核对 PID。移除条目不会断开连接或结束进程。")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            group {
+                caption("已安装 frida 的 Python")
+                HStack {
+                    TextField("Python 可执行文件路径", text: $store.config.target.python)
+                    Button("选择…") { store.selectPython() }
+                }
+                Text("附加模式使用 Frida。依赖缺失或系统拒绝连接时，具体原因会显示在运行日志中。")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+    }
+
     private var logsPage: some View {
         VStack(alignment: .leading, spacing: 16) {
             HStack {
@@ -534,10 +714,10 @@ struct StudioView: View {
     private var historyPage: some View {
         VStack(alignment: .leading, spacing: 16) {
             HStack {
-                heading("配置历史", "每页 10 条，双击或点击切换按钮回到指定配置。")
+                heading("配置历史", "每页 10 条，双击或点击比较按钮预览配置差异。")
                 Spacer()
                 Button("刷新") { store.refreshHistory() }
-                Button("删除全部历史", role: .destructive) { store.deleteAllHistory() }
+                Button("删除全部历史", role: .destructive) { removeNames = Set(store.history.map(\.name)) }
                     .disabled(store.history.isEmpty)
             }
             if store.history.isEmpty {
@@ -560,11 +740,11 @@ struct StudioView: View {
                                         .font(.caption2).foregroundStyle(.secondary)
                                 }
                                 Spacer()
-                                Button("切换") { store.applyHistory(item) }
+                                Button("比较与切换") { reviewItem = item }
                                     .buttonStyle(.bordered).controlSize(.small)
                             }.padding(.vertical, 8).padding(.horizontal, 14)
                                 .contentShape(Rectangle())
-                                .onTapGesture(count: 2) { store.applyHistory(item) }
+                                .onTapGesture(count: 2) { reviewItem = item }
                             Divider()
                         }
                     }.background(panelColor, in: RoundedRectangle(cornerRadius: 10))
@@ -580,60 +760,94 @@ struct StudioView: View {
                     Spacer()
                     if !store.selectedHistory.isEmpty {
                         Button("删除选中（\(store.selectedHistory.count)）", role: .destructive) {
-                            store.deleteHistory(names: store.selectedHistory)
+                            removeNames = store.selectedHistory
                         }
                     }
                 }
             }
-            Text("历史文件保存在 \(store.store.historyDirectory.path)，格式为 yyyyMMddHHmmss.json。当前配置不会被记录为历史项，删除全部时同样不会删除当前配置。")
+            Text("历史文件保存在 \(store.store.historyDirectory.path)，删除历史不会删除当前配置。")
                 .font(.caption).foregroundStyle(.secondary)
         }.padding(24)
         .onAppear { store.refreshHistory() }
     }
-    private var footer: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 10) {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(store.dirty ? "有未保存修改" : "所有配置已保存").font(.callout)
-                    Text(store.saved.savedAt.map { "上次保存 " + $0.formatted(date: .omitted, time: .shortened) } ?? "尚未保存")
-                        .font(.caption2).foregroundStyle(.secondary)
-                }
-                Spacer(minLength: 8)
-                Button("撤销修改") { store.revert() }.disabled(!store.dirty)
-                Button("保存配置") { store.save() }.disabled(!store.dirty || store.loadFailure != nil)
-                Button("验证设备标识") { store.run(probe: true) }
-                    .disabled(store.running || store.loadFailure != nil || !store.config.canVerify)
-                    .help("仅验证已启用的设备标识。区域和系统设置不在验证范围内。")
-                    .accessibilityIdentifier("verify-config")
-                if store.page != "terminal" && store.page != "region" && store.page != "security" {
-                    if store.config.target.mode == .launch {
-                        Button("保存并启动已启用项") { store.run() }
-                            .buttonStyle(.borderedProminent)
-                            .disabled(store.loadFailure != nil || !store.config.programs.contains { $0.autoStart && !$0.program.isEmpty })
-                            .accessibilityIdentifier("run-target")
-                    } else {
-                        Button("保存并连接") { store.run() }
-                            .buttonStyle(.borderedProminent).disabled(store.running || store.loadFailure != nil || !store.config.canVerify)
-                    }
-                }
-            }
-            Text(store.message).font(.caption).foregroundStyle(.secondary).lineLimit(2)
-        }.padding(.horizontal, 24).padding(.vertical, 14).background(panelColor)
+
+}
+
+private struct ProcessEditorRequest: Identifiable {
+    let id = UUID()
+    let entry: ProcessEntry?
+}
+
+private struct ProcessEntryEditor: View {
+    @ObservedObject var store: StudioController
+    let original: ProcessEntry?
+    @Environment(\.dismiss) private var dismiss
+    @State private var pid = ""
+    @State private var name = ""
+    @State private var query = ""
+    @State private var failure: String?
+
+    private var matches: [ProcessChoice] {
+        if query.isEmpty { return store.processes }
+        return store.processes.filter { String($0.id).contains(query) || $0.name.localizedCaseInsensitiveContains(query) }
     }
-    private var processSheet: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack { Text("选择运行中的进程").font(.title2); Spacer(); Button("刷新") { store.refreshProcesses() } }
-            Text("仅列出当前用户的进程。选择后会核对 PID 和启动时间。").foregroundStyle(.secondary)
-            List(store.processes) { process in
-                Button { store.chooseProcess(process) } label: {
-                    HStack { Text(String(process.id)).font(.system(.body, design: .monospaced)).frame(width: 65, alignment: .leading); Text(process.name).lineLimit(1); Spacer() }
-                        .contentShape(Rectangle())
-                }.buttonStyle(.plain)
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text(original == nil ? "添加进程" : "编辑进程").font(.title2.bold())
+            Text("从列表中选择一项，或直接输入 PID。确认时会核对进程，不会自动连接。")
+                .foregroundStyle(.secondary)
+            HStack {
+                TextField("按名称或 PID 搜索", text: $query)
+                Button("刷新") { store.refreshProcesses() }
             }
-            HStack { Spacer(); Button("取消") { store.showProcesses = false }.keyboardShortcut(.cancelAction) }
-        }.padding(22).frame(width: 680, height: 480)
+            let results = matches
+            List(results) { process in
+                Button {
+                    pid = String(process.id)
+                    name = process.name
+                    failure = nil
+                } label: {
+                    HStack {
+                        Image(systemName: pid == String(process.id) ? "checkmark.circle.fill" : "circle")
+                            .foregroundStyle(pid == String(process.id) ? Color.accentColor : .secondary)
+                        Text(String(process.id)).monospacedDigit().frame(width: 66, alignment: .leading)
+                        Text(process.name).lineLimit(1).truncationMode(.middle)
+                        Spacer(minLength: 0)
+                    }.contentShape(Rectangle())
+                }.buttonStyle(.plain)
+            }.overlay {
+                if results.isEmpty { Text("没有匹配的进程，可手动填写 PID。").foregroundStyle(.secondary) }
+            }
+            HStack {
+                Text("PID")
+                TextField("进程号", text: Binding(get: { pid }, set: { value in
+                    if pid != value { name = ""; failure = nil }
+                    pid = value
+                })).frame(width: 100)
+                Text("显示名称")
+                TextField("留空自动读取", text: $name)
+            }
+            if let failure { Text(failure).font(.callout).foregroundStyle(.red) }
+            HStack {
+                Spacer()
+                Button("取消") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button(original == nil ? "添加到列表" : "应用修改") {
+                    do {
+                        try store.editProcessEntry(pid: pid, name: name, replacing: original?.pid)
+                        dismiss()
+                    } catch { failure = error.localizedDescription }
+                }.keyboardShortcut(.defaultAction).disabled(pid.trimmingCharacters(in: .whitespaces).isEmpty)
+            }
+        }.padding(22).frame(width: 630, height: 470).textFieldStyle(.roundedBorder)
+            .onAppear {
+                pid = original?.pid ?? ""
+                name = original?.name ?? ""
+                store.refreshProcesses()
+            }
     }
 }
+
 
 struct RuleInspector: View {
     @ObservedObject var store: StudioController
@@ -732,6 +946,187 @@ func retainBanner(_ title: String, _ subtitle: String) -> some View {
 }
 func group<Content: View>(@ViewBuilder content: () -> Content) -> some View {
     VStack(alignment: .leading, spacing: 10, content: content).frame(maxWidth: .infinity, alignment: .leading)
-        .padding(18).background(panelColor, in: RoundedRectangle(cornerRadius: 10))
-        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.secondary.opacity(0.15)))
+        .padding(18).studioCard()
+}
+
+
+private struct IdentityPage: View {
+    @ObservedObject var store: StudioController
+    @Binding var query: String
+    @Binding var filter: Int
+    @Binding var selecting: Bool
+    @Binding var inspecting: Bool
+    @Binding var hideOriginals: Bool
+    private var enabled: Set<String> { Set(store.config.fields.filter(\.enabled).map(\.id)) }
+    private var filtered: [Int] {
+        store.config.fields.indices.filter { i in
+            let f = store.config.fields[i]
+            return (filter == 0 || f.enabled == (filter == 1)) &&
+                (query.isEmpty || [f.title, f.subtitle, f.id].contains { $0.localizedCaseInsensitiveContains(query) })
+        }
+    }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            HStack {
+                heading("设备标识", "原值由本机探针读取，仅供对照。关闭的字段沿用原值。")
+                Spacer()
+                Button { store.refreshRealValues() } label: { Label("刷新原值", systemImage: "arrow.clockwise") }
+                    .disabled(store.readingOriginals)
+                Button { store.run(probe: true) } label: { Label("验证设备标识", systemImage: "checkmark.seal") }
+                    .disabled(store.running || store.loadFailure != nil || !store.config.canVerify)
+                    .accessibilityIdentifier("verify-config")
+            }
+            HStack(spacing: 10) {
+                Picker("筛选", selection: $filter) {
+                    Text("全部 \(store.config.fields.count)").tag(0)
+                    Text("已启用 \(enabled.count)").tag(1)
+                    Text("未启用").tag(2)
+                }.labelsHidden().pickerStyle(.segmented).frame(width: 228)
+                TextField("搜索标识或 API", text: $query).textFieldStyle(.roundedBorder).frame(maxWidth: 215)
+                Spacer(minLength: 0)
+                Button { hideOriginals.toggle() } label: { Image(systemName: hideOriginals ? "eye.slash" : "eye") }
+                    .help(hideOriginals ? "显示原值" : "隐藏原值")
+                    .accessibilityLabel(hideOriginals ? "显示原值" : "隐藏原值")
+                Button(selecting ? "结束选择" : "批量选择") { selecting.toggle() }
+                Button("全部生成") { store.generate(enabled) }.disabled(enabled.isEmpty).help("重新生成全部启用字段，不受筛选影响")
+            }
+            if selecting {
+                HStack {
+                    Toggle("选择全部启用字段", isOn: Binding(get: {
+                        !enabled.isEmpty && enabled.isSubset(of: store.selected)
+                    }, set: { store.selected = $0 ? enabled : [] }))
+                    Spacer()
+                    let ids = store.selected.intersection(enabled)
+                    Button("生成选中项（\(ids.count)）") { store.generate(ids) }.disabled(ids.isEmpty)
+                }
+            }
+            VStack(spacing: 0) {
+                HStack {
+                    Text("标识字段").frame(width: 172, alignment: .leading)
+                    Text(hideOriginals ? "配置值" : "原值  /  配置值")
+                    Spacer()
+                    Text("启用与编辑")
+                }.font(.caption.weight(.medium)).foregroundStyle(.secondary).padding(.horizontal, 16).frame(height: 36)
+                Divider()
+                ScrollView {
+                    LazyVStack(spacing: 0) {
+                        if filtered.isEmpty { Text("没有匹配的标识").foregroundStyle(.secondary).padding(36) }
+                        ForEach(filtered, id: \.self) { index in
+                            fieldRow(index)
+                            Divider()
+                        }
+                    }
+                }
+            }.studioCard()
+        }.padding(22)
+    }
+
+    private func fieldRow(_ index: Int) -> some View {
+        let field = store.config.fields[index]
+        let symbols = ["uuid":"cpu", "serial":"barcode", "mlb":"memorychip", "model":"laptopcomputer",
+                       "hostname":"desktopcomputer", "disk":"internaldrive", "mac":"network", "interface":"cable.connector",
+                       "wifi-mac":"wifi", "battery":"battery.100", "kbd":"keyboard", "touchid":"touchid"]
+        return HStack(spacing: 10) {
+            if selecting {
+                Toggle("选择 \(field.title)", isOn: Binding(get: { store.selected.contains(field.id) }, set: { value in
+                    if value { store.selected.insert(field.id) } else { store.selected.remove(field.id) }
+                })).labelsHidden().disabled(!field.enabled)
+            }
+            Button { store.activeID = field.id; inspecting = true } label: {
+                HStack(spacing: 9) {
+                    Image(systemName: symbols[field.id] ?? "square.stack.3d.up")
+                        .foregroundStyle(field.enabled ? Color.accentColor : Color.secondary)
+                        .frame(width: 32, height: 32)
+                        .background(Color.accentColor.opacity(field.enabled ? 0.10 : 0.035), in: RoundedRectangle(cornerRadius: 9))
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(field.id == "interface" ? "\(field.interface) · MAC" : field.title).fontWeight(.medium)
+                        Text(field.subtitle).font(.caption2).foregroundStyle(.secondary).lineLimit(2)
+                    }
+                }.frame(width: 170, alignment: .leading)
+            }.buttonStyle(.plain).help("查看生成规则")
+            VStack(alignment: .leading, spacing: 5) {
+                if !hideOriginals {
+                    HStack(spacing: 8) {
+                        Text("原值").font(.caption)
+                        Text(store.originalValue(for: field)).font(.system(size: 12, design: .monospaced))
+                            .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                    }.foregroundStyle(.secondary)
+                }
+                HStack(spacing: 8) {
+                    Text("配置").font(.caption).foregroundStyle(.secondary)
+                    TextField("标识值", text: $store.config.fields[index].value)
+                        .font(.system(size: 12, design: .monospaced)).textFieldStyle(.roundedBorder)
+                        .disabled(!field.enabled).accessibilityIdentifier("field-\(field.id)")
+                }
+                if field.enabled, let error = field.valueError { Text(error).font(.caption).foregroundStyle(.red) }
+                if store.saved.fields.first(where: { $0.id == field.id }) != field {
+                    Text("已修改").font(.caption2).foregroundStyle(.orange)
+                }
+            }.frame(maxWidth: .infinity, alignment: .leading)
+            Toggle("启用 \(field.title)", isOn: $store.config.fields[index].enabled).labelsHidden().toggleStyle(.switch).controlSize(.small)
+            Button { store.activeID = field.id; inspecting = true } label: { Image(systemName: "slider.horizontal.3") }
+                .buttonStyle(.borderless).help("生成规则 · " + field.summary).accessibilityLabel("规则")
+            Button { store.activeID = field.id; store.generate([field.id]) } label: { Image(systemName: "shuffle") }
+                .buttonStyle(.borderless).disabled(!field.enabled).help("生成此字段").accessibilityLabel("生成")
+        }.padding(.horizontal, 16).padding(.vertical, 12)
+    }
+}
+
+private struct SnapshotReview: View {
+    @ObservedObject var store: StudioController
+    let item: ConfigurationStore.HistoryItem
+    @Environment(\.dismiss) private var dismiss
+    @State private var snapshot: AppConfiguration?
+    @State private var failure: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("比较历史配置").font(.title2.bold())
+            Text(item.modifiedAt.formatted()).foregroundStyle(.secondary)
+            if let candidate = snapshot {
+                let current = store.config
+                Grid(alignment: .leading, horizontalSpacing: 22, verticalSpacing: 12) {
+                    GridRow { Text("设置"); Text("当前草稿"); Text("历史配置") }.fontWeight(.semibold)
+                    comparison("总开关", current.enabled ? "开启" : "关闭", candidate.enabled ? "开启" : "关闭")
+                    comparison("区域", current.activeRegionPreset?.name ?? "关闭", candidate.activeRegionPreset?.name ?? "关闭")
+                    comparison("时区", current.environment["TZ"] ?? "跟随系统", candidate.environment["TZ"] ?? "跟随系统")
+                    comparison("地区格式", current.environment["SPOOF_LOCALE"] ?? "跟随系统", candidate.environment["SPOOF_LOCALE"] ?? "跟随系统")
+                    comparison("语言", current.environment["SPOOF_LANGUAGES"] ?? "跟随系统", candidate.environment["SPOOF_LANGUAGES"] ?? "跟随系统")
+                    comparison("程序数量", "\(current.programs.count)", "\(candidate.programs.count)")
+                }
+                let ids = candidate.fields.filter { f in current.fields.first(where: { $0.id == f.id }) != f }.map(\.title)
+                Text(ids.isEmpty ? "设备标识无变化" : "标识变化：" + ids.joined(separator: "、"))
+                if current.security != candidate.security { Text("系统与安全设置有变化") }
+                if current.programs != candidate.programs || current.target != candidate.target { Text("程序列表或启动设置有变化") }
+                Text("未保存的修改会先备份到历史。仅载入草稿可撤销，切换并保存会覆盖主配置。")
+                    .font(.callout).foregroundStyle(.secondary)
+            } else if let failure { Text(failure).foregroundStyle(.red) }
+            HStack {
+                Button("在 Finder 中显示") { NSWorkspace.shared.activateFileViewerSelecting([item.url]) }
+                Spacer()
+                Button("取消") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("仅载入草稿") { dismiss(); store.applyHistory(item, asDraft: true) }
+                    .disabled(snapshot == nil || store.loadFailure != nil)
+                Button("切换并保存") { dismiss(); store.applyHistory(item) }
+                    .disabled(snapshot == nil || store.loadFailure != nil)
+                    .buttonStyle(.borderedProminent)
+            }
+        }.padding(24).frame(width: 560).onAppear {
+            do { snapshot = try store.store.loadHistory(item.name) }
+            catch { failure = error.localizedDescription }
+        }
+    }
+
+    private func comparison(_ label: String, _ old: String, _ new: String) -> some View {
+        GridRow { Text(label); Text(old); Text(new).foregroundStyle(new == old ? Color.primary : Color.accentColor) }
+    }
+}
+
+extension View {
+    func studioCard() -> some View {
+        self.background(panelColor, in: RoundedRectangle(cornerRadius: 14))
+            .clipShape(RoundedRectangle(cornerRadius: 14))
+            .overlay(RoundedRectangle(cornerRadius: 14).stroke(Color.secondary.opacity(0.16)))
+            .shadow(color: .black.opacity(0.035), radius: 3, y: 1)
+    }
 }

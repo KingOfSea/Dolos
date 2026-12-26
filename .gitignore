@@ -2,6 +2,7 @@
 libspoof.dylib
 spoofwrap
 probe
+region_probe
 dist/
 gui/build/
 gui/.venv/

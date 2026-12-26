@@ -37,6 +37,7 @@
 #include <unistd.h>
 #include <libgen.h>
 #include <mach-o/dyld.h>
+#include "region_locale.h"
 
 #ifndef SPOOF_LIB_DEFAULT
 #define SPOOF_LIB_DEFAULT "libspoof.dylib"
@@ -90,8 +91,8 @@ static void usage(void)
         "  --regulatory-model NUM  伪造监管型号（如 A2991）\n"
         "  --product-description \"...\" 伪造产品描述\n"
         "  --timezone ID           进程级 IANA 时区（如 America/New_York）\n"
-        "  --locale ID             进程级 AppleLocale（如 en_US）\n"
-        "  --languages LIST        首选语言，逗号分隔（如 en-US,zh-Hans-US）\n"
+        "  --locale ID             AppleLocale 和 LANG / LC_ALL（如 en_US）\n"
+        "  --languages LIST        首选语言，未指定 --locale 时以首项设置 POSIX 地区\n"
         "\n"
         "  Wi-Fi 无线监管与信道:\n"
         "  --wifi-country CODE    伪造 IO80211CountryCode（如 CN、US）\n"
@@ -334,6 +335,10 @@ int main(int argc, char **argv)
     }
     if (locale && setenv("SPOOF_LOCALE", locale, 1) != 0) die("setenv 失败");
     if (languages && setenv("SPOOF_LANGUAGES", languages, 1) != 0) die("setenv 失败");
+    char posix[16];
+    if (dolos_posix_locale(locale, languages, posix, sizeof posix)) {
+        if (setenv("LANG", posix, 1) != 0 || setenv("LC_ALL", posix, 1) != 0) die("setenv 失败");
+    }
     /* Wi-Fi 无线监管与信道 */
     if (wifi_country && setenv("SPOOF_WIFI_COUNTRY_CODE", wifi_country, 1) != 0) die("setenv 失败");
     if (wifi_locale && setenv("SPOOF_WIFI_LOCALE", wifi_locale, 1) != 0) die("setenv 失败");

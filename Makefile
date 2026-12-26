@@ -23,7 +23,7 @@ MDM_U = -Wl,-U,_CP_IsEnrolledWithMDMv1 \
 ARCHS   = -arch arm64 -arch arm64e
 
 LIB     = libspoof.dylib
-BINS    = spoofwrap probe
+BINS    = spoofwrap probe region_probe
 
 .PHONY: all clean test
 
@@ -36,7 +36,7 @@ $(LIB): spoof.c spoof_objc.m
 	codesign -f -s - $@
 	@lipo -info $@
 
-spoofwrap: spoofwrap.c
+spoofwrap: spoofwrap.c region_locale.h
 	$(CC) $(CFLAGS) -o $@ $< -DSPOOF_LIB_DEFAULT='"$(CURDIR)/$(LIB)"'
 
 probe: probe.c
@@ -47,7 +47,7 @@ test: all
 	python3 tests/test_mac_policy.py
 
 clean:
-	rm -f $(LIB) $(BINS)
+	rm -f $(LIB) $(BINS) gui/build/region_file_probe gui/build/region-tests
 
 .PHONY: gui gui-test
 gui:
@@ -55,3 +55,20 @@ gui:
 
 gui-test: gui
 	bash gui/test.sh
+
+region_probe: tests/region_probe.c
+	$(CC) $(CFLAGS) -o $@ $< -framework CoreFoundation -framework SystemConfiguration
+
+gui/build/region_file_probe: tests/region_file_probe.c
+	mkdir -p gui/build
+	$(CC) $(CFLAGS) -o $@ $< -framework CoreFoundation
+
+gui/build/region-tests: tests/RegionTests.swift gui/Model.swift gui/RegionDiagnostics.swift gui/TerminalIntegration.swift region_locale.h
+	mkdir -p gui/build
+	xcrun swiftc -swift-version 5 -import-objc-header region_locale.h $(filter %.swift,$^) -o $@
+
+.PHONY: test-region
+test-region: spoofwrap $(LIB) region_probe gui/build/region_file_probe gui/build/region-tests
+	LANG=C LC_ALL=C ./gui/build/region-tests
+	@./spoofwrap --timezone Asia/Tokyo -- /usr/bin/python3 -c 'import os, time, sys; os.environ.pop("TZ", None); time.tzset(); sys.exit(0 if time.localtime().tm_gmtoff == 32400 and time.tzname == ("JST", "JST") else "FAIL: Python tzset")'
+	@echo "PASS  Python 删除 TZ 后的 tzset 与本地时间偏移"

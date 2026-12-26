@@ -1,148 +1,334 @@
 import SwiftUI
 
-struct RegionFieldRow: View {
-    let label: String
-    let value: String
-    var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(label).font(.caption).foregroundStyle(.secondary)
-            Text(value).font(.system(.caption, design: .monospaced)).textSelection(.enabled)
+extension RegionPreset {
+    static let artwork: [String: NSImage] = {
+        var result = [String: NSImage]()
+        for preset in all {
+            if let url = Bundle.main.url(forResource: preset.id, withExtension: "jpg", subdirectory: "RegionArt") {
+                result[preset.id] = NSImage(contentsOf: url)
+            }
         }
-        Divider()
+        return result
+    }()
+
+    var flag: String {
+        String(String.UnicodeScalarView(id.unicodeScalars.compactMap { UnicodeScalar(127397 + $0.value) }))
+    }
+    var offset: String {
+        guard let seconds = TimeZone(identifier: timezoneID)?.secondsFromGMT() else { return "" }
+        return String(format: "UTC%@%02d:%02d", seconds < 0 ? "−" : "+", abs(seconds) / 3600, abs(seconds) / 60 % 60)
     }
 }
 
 struct RegionPage: View {
     @ObservedObject var store: StudioController
+    @State private var editor: LocalSetting?
+    private var region: RegionConfig { store.config.region }
+    private var preset: RegionPreset? { RegionPreset.all.first { $0.id == region.presetID } }
 
-    private var preset: RegionPreset? {
-        store.config.activeRegionPreset
+    var body: some View {
+        GeometryReader { area in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 20) {
+                    HStack {
+                        heading("区域与语言", "配置新进程的时区、地区格式和首选语言。")
+                        Spacer()
+                        Toggle(region.enabled ? "已启用" : "启用区域设置", isOn: Binding(
+                            get: { region.enabled }, set: { store.config.setRegionEnabled($0) }))
+                            .toggleStyle(.switch).controlSize(.small)
+                    }
+                    let stack = area.size.width < 735
+                        ? AnyLayout(VStackLayout(alignment: .leading, spacing: 18))
+                        : AnyLayout(HStackLayout(alignment: .top, spacing: 18))
+                    stack {
+                        VStack(alignment: .leading, spacing: 16) {
+                            banner
+                            if let preset {
+                                settings(preset)
+                                Text("更换地区会同步 Wi-Fi 预设，并保留自定义的时区和语言。关闭区域设置后恢复原来的无线选项。")
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
+                        }.frame(maxWidth: .infinity)
+                        VStack(alignment: .leading, spacing: 16) {
+                            RegionDiagnosticPanel(region: region, enabled: store.config.enabled, engine: store.engine)
+                            group {
+                                DisclosureGroup("区域标识说明") {
+                                    VStack(alignment: .leading, spacing: 10) {
+                                        detail("销售地区 · region-info", "同型号同地区的机器共享此值。产地只表示固件报告的出厂信息。")
+                                        detail("进程级覆盖", "设置 TZ、LANG、LC_ALL 和框架偏好，不改系统时区、语言或网络。保存后仅影响新启动的进程。")
+                                        detail("输入格式", "使用 IANA 时区、AppleLocale 和有序 BCP 47 语言列表。自定义值留空即跟随地区预设。")
+                                    }.padding(.top, 10)
+                                }
+                            }
+                        }.frame(width: area.size.width >= 735 ? min(430, max(310, (area.size.width - 62) * 0.415)) : nil)
+                    }
+                }.padding(22)
+            }
+        }
+        .sheet(item: $editor) { item in
+            if let preset { SettingEditor(store: store, item: item, preset: preset) }
+        }
+    }
+
+    private var banner: some View {
+        ZStack(alignment: .leading) {
+            if let preset, let illustration = RegionPreset.artwork[preset.id] {
+                Image(nsImage: illustration).resizable().accessibilityHidden(true)
+            } else { Color(red: 0.88, green: 0.93, blue: 1) }
+            VStack(alignment: .leading, spacing: 9) {
+                Text("地区预设").font(.callout)
+                Menu {
+                    ForEach(RegionPreset.all) { item in
+                        Button { store.config.selectRegion(item.id) } label: {
+                            if region.presetID == item.id { Label(item.flag + "  " + item.name, systemImage: "checkmark") }
+                            else { Text(item.flag + "  " + item.name) }
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 9) {
+                        Text(preset.map { $0.flag + " " + $0.name } ?? "选择地区").font(.system(size: 23, weight: .bold))
+                        Image(systemName: "chevron.down").font(.system(size: 13, weight: .semibold))
+                    }
+                }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().accessibilityIdentifier("region-picker")
+                if let preset {
+                    Text(preset.timezoneID).font(.system(size: 12, design: .monospaced))
+                    Text(preset.offset).font(.caption)
+                }
+            }.padding(.leading, 20).foregroundStyle(Color(red: 0.10, green: 0.20, blue: 0.34)).environment(\.colorScheme, .light)
+        }.aspectRatio(536 / 184, contentMode: .fit).frame(minHeight: 135).studioCard()
+    }
+
+    private func settings(_ preset: RegionPreset) -> some View {
+        let localized = region.resolved(preset)
+        let custom = !region.timezoneID.isEmpty || !region.localeID.isEmpty || !region.languages.isEmpty
+        return VStack(spacing: 0) {
+            HStack {
+                Text("本地化设置").font(.headline)
+                Spacer()
+                if custom {
+                    Button("恢复预设") {
+                        store.config.region.timezoneID = ""
+                        store.config.region.localeID = ""
+                        store.config.region.languages = []
+                    }.buttonStyle(.borderless)
+                } else { Text("跟随地区预设").font(.caption).foregroundStyle(.secondary) }
+            }.padding(16)
+            setting(.timezone, localized.timezone, $store.config.region.timezoneEnabled)
+            setting(.locale, localized.locale, $store.config.region.localeEnabled)
+            setting(.languages, localized.languages?.joined(separator: ", "), $store.config.region.languagesEnabled)
+            Divider()
+            DisclosureGroup("销售地区与无线网络 · \(preset.id)") {
+                Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 9) {
+                    GridRow { Text("销售地区"); Text(preset.regionInfo) }
+                    GridRow { Text("产地"); Text(preset.countryOfOrigin) }
+                    GridRow { Text("RegionCode"); Text(preset.regionCode) }
+                    GridRow { Text("Wi-Fi 国家码"); Text(store.config.security.wifiCountry.isEmpty ? preset.id : store.config.security.wifiCountry) }
+                    GridRow { Text("5 GHz 信道 100–144"); Text(store.config.security.wifi5GHzExt ? "支持" : "不支持") }
+                    GridRow { Text("6 GHz / Wi-Fi 6E"); Text(store.config.security.wifi6GHz ? "支持" : "不支持") }
+                    GridRow { Text("预设 AppleLocale"); Text(preset.localeID) }
+                    GridRow { Text("预设 AppleLanguages"); Text(preset.languages.joined(separator: ", ")) }
+                    GridRow { Text("预设时区"); Text(preset.timezoneID) }
+                }.font(.callout).textSelection(.enabled).padding(.top, 12)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }.padding(16).background(pageColor.opacity(0.55))
+        }.studioCard().disabled(!region.enabled)
+    }
+
+    private func setting(_ item: LocalSetting, _ value: String?, _ enabled: Binding<Bool>) -> some View {
+        VStack(spacing: 0) {
+            Divider()
+            HStack(spacing: 12) {
+                Image(systemName: item.symbol).font(.system(size: 16)).foregroundStyle(Color.accentColor)
+                    .frame(width: 34, height: 34)
+                    .background(Color.accentColor.opacity(0.09), in: RoundedRectangle(cornerRadius: 10))
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(item.rawValue).fontWeight(.medium)
+                    Text(value ?? "跟随系统").font(.system(size: 12, design: .monospaced)).foregroundStyle(.secondary)
+                        .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 2)
+                Button { editor = item } label: { Image(systemName: "pencil").font(.system(size: 16)) }
+                    .buttonStyle(.plain).disabled(!enabled.wrappedValue).help("编辑" + item.rawValue)
+                Toggle(item.rawValue, isOn: enabled).labelsHidden().toggleStyle(.switch).controlSize(.small)
+            }.padding(.vertical, 13)
+        }.padding(.horizontal, 16)
+    }
+}
+
+private enum LocalSetting: String, Identifiable {
+    case timezone = "进程时区", locale = "地区格式", languages = "首选语言"
+    var id: Self { self }
+    var symbol: String {
+        switch self {
+        case .timezone: return "clock"
+        case .locale: return "globe"
+        case .languages: return "list.number"
+        }
+    }
+}
+
+private struct SettingEditor: View {
+    @ObservedObject var store: StudioController
+    let item: LocalSetting
+    let preset: RegionPreset
+    @State private var text = ""
+    @Environment(\.dismiss) private var dismiss
+
+    private var proposed: RegionConfig {
+        var next = store.config.region
+        let value = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        switch item {
+        case .timezone: next.timezoneID = value
+        case .locale: next.localeID = value
+        case .languages:
+            next.languages = value.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        }
+        return next
+    }
+
+    private var validationError: String? {
+        // An older file can have more than one invalid setting. Allow fixing one at a time.
+        var edited = proposed
+        edited.timezoneEnabled = item == .timezone
+        edited.localeEnabled = item == .locale
+        edited.languagesEnabled = item == .languages
+        return edited.validationError
     }
 
     var body: some View {
-        HStack(spacing: 0) {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 18) {
-                    heading("区域伪装", "统一设置地区、进程时区和语言。")
-                    retainBanner("仅改变注入进程读取到的值", "不修改本机时区、系统语言或网络配置；重新启动目标进程后生效。")
+        VStack(alignment: .leading, spacing: 13) {
+            Text("编辑" + item.rawValue).font(.title2.bold())
+            Text("留空跟随地区预设。语言列表使用英文逗号分隔。").foregroundStyle(.secondary)
+            let placeholder = item == .timezone ? preset.timezoneID : item == .locale ? preset.localeID : preset.languages.joined(separator: ", ")
+            TextField(placeholder, text: $text).textFieldStyle(.roundedBorder)
+            if let problem = validationError { Text(problem).foregroundStyle(.red).font(.callout) }
+            HStack {
+                Button("使用预设") { text = "" }
+                Spacer()
+                Button("取消") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("应用到草稿") { store.config.region = proposed; dismiss() }
+                    .keyboardShortcut(.defaultAction).disabled(validationError != nil)
+            }
+        }.padding(24).frame(width: 420).onAppear {
+            let current = store.config.region
+            text = item == .timezone ? current.timezoneID : item == .locale ? current.localeID : current.languages.joined(separator: ", ")
+        }
+    }
+}
 
-                    /* 开关 */
+private struct RegionDiagnosticPanel: View {
+    let region: RegionConfig
+    let enabled: Bool
+    let engine: EnginePaths
+    @State private var reading: RegionReading?
+    @State private var error: String?
+    @State private var request: UUID?
+    @State private var checkedAt: Date?
+    private let order: [RegionCheck.Status] = [.verified, .mismatch, .unchecked, .unsupported]
+
+    private var hint: String? {
+        if !enabled { return "请开启总开关。" }
+        if !region.enabled { return "请启用区域设置。" }
+        if !region.timezoneEnabled && !region.localeEnabled && !region.languagesEnabled {
+            return "请开启时区、地区格式或首选语言。"
+        }
+        return region.validationError
+    }
+
+    private func tint(_ state: RegionCheck.Status) -> Color {
+        switch state {
+        case .verified: return Color(red: 0.07, green: 0.64, blue: 0.48)
+        case .mismatch: return .orange
+        case .unsupported: return Color.secondary.opacity(0.42)
+        case .unchecked: return .secondary
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                Text("区域诊断").font(.headline)
+                Spacer()
+                Button { run() } label: {
+                    Label(request != nil ? "正在检查…" : reading == nil ? "运行诊断" : "重新诊断", systemImage: "arrow.clockwise")
+                }.disabled(hint != nil || request != nil).accessibilityIdentifier("verify-region")
+            }
+            if let error { Text(error).font(.callout).foregroundStyle(.red) }
+            if let hint { Text(hint).foregroundStyle(.secondary) }
+            else {
+                let rows = RegionReading.checks(region: region, reading: reading)
+                if let date = checkedAt {
+                    Text("上次检查 · " + date.formatted(date: .omitted, time: .standard)).font(.caption).foregroundStyle(.secondary)
+                    HStack(spacing: 4) {
+                        ForEach(order, id: \.rawValue) { state in
+                            ForEach(rows.filter { $0.status == state }) { _ in
+                                Capsule().fill(tint(state)).frame(height: 6)
+                            }
+                        }
+                    }.accessibilityHidden(true)
                     HStack {
-                        Text("区域伪装").fontWeight(.semibold)
-                        Spacer()
-                        Toggle("启用", isOn: Binding(get: { store.config.region.enabled },
-                            set: { store.config.setRegionEnabled($0) })).toggleStyle(.switch).controlSize(.mini)
-                    }
-
-                    if store.config.region.enabled {
-                        /* 地区下拉 */
-                        VStack(alignment: .leading, spacing: 8) {
-                            caption("目标地区")
-                            Picker("选择地区", selection: Binding(
-                                get: { store.config.region.presetID },
-                                set: { store.config.selectRegion($0) })) {
-                                ForEach(RegionPreset.all) { region in
-                                    Text(region.name).tag(region.id)
-                                }
-                            }
-                            .pickerStyle(.menu)
-                            .labelsHidden()
-                            Text("切换地区会套用该地区的 Wi-Fi 预设。关闭区域伪装后恢复启用前的无线设置。")
-                                .font(.caption).foregroundStyle(.secondary)
+                        ForEach(order, id: \.rawValue) { state in
+                            Text("\(rows.filter { $0.status == state }.count) \(state.rawValue)").font(.caption)
                         }
-
-                        if let preset {
-                            group {
-                                Text("进程时区").fontWeight(.semibold)
-                                Toggle("让目标进程使用所选时区", isOn: $store.config.region.timezoneEnabled)
-                                if store.config.region.timezoneEnabled {
-                                    TextField("IANA 时区；留空跟随地区预设", text: $store.config.region.timezoneID)
-                                        .textFieldStyle(.roundedBorder)
-                                    Text("当前值：\(store.config.region.timezoneID.isEmpty ? preset.timezoneID : store.config.region.timezoneID)")
-                                        .font(.caption).foregroundStyle(.secondary)
-                                }
+                    }.foregroundStyle(.secondary)
+                }
+                ForEach(rows.filter { $0.status == .mismatch }) { row in
+                    VStack(alignment: .leading, spacing: 6) {
+                        Label(row.id + "不一致", systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+                        Text(row.detail).font(.system(.callout, design: .monospaced)).textSelection(.enabled)
+                    }.padding(13).frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Color.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: 10))
+                }
+                ForEach(order.filter { $0 != .mismatch }, id: \.rawValue) { state in
+                    let matches = rows.filter { $0.status == state }
+                    if !matches.isEmpty {
+                        Divider()
+                        DisclosureGroup {
+                            ForEach(matches) { row in
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(row.id).font(.callout.weight(.medium))
+                                    Text(row.detail).foregroundStyle(.secondary).font(.caption).textSelection(.enabled)
+                                }.frame(maxWidth: .infinity, alignment: .leading).padding(.top, 7)
                             }
-
-                            group {
-                                Text("进程语言与地区格式").fontWeight(.semibold)
-                                Toggle("覆盖 AppleLocale / Locale.current", isOn: $store.config.region.localeEnabled)
-                                if store.config.region.localeEnabled {
-                                    TextField("如 en_US；留空跟随地区预设", text: $store.config.region.localeID)
-                                        .textFieldStyle(.roundedBorder)
-                                }
-                                Toggle("覆盖 AppleLanguages / preferredLanguages", isOn: $store.config.region.languagesEnabled)
-                                if store.config.region.languagesEnabled {
-                                    TextField("语言列表；留空跟随地区预设", text: Binding(
-                                        get: { store.config.region.languages.joined(separator: ",") },
-                                        set: { store.config.region.languages = $0.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty } }
-                                    )).textFieldStyle(.roundedBorder)
-                                }
-                                Text("语言示例：en-US,zh-Hans-US。会同时设置进程 LANG / LC_ALL，供 date、locale、Python、Node 等程序使用。")
-                                    .font(.caption).foregroundStyle(.secondary)
-                                Text("当前语言：\((store.config.region.languages.isEmpty ? preset.languages : store.config.region.languages).joined(separator: ", "))")
-                                    .font(.caption).foregroundStyle(.secondary)
-                            }
-
-                            Divider()
-
-                            /* 覆盖的字段列表（只读） */
-                            VStack(alignment: .leading, spacing: 6) {
-                                Text("覆盖的标识字段").fontWeight(.semibold)
-                                Text("以下字段将在注入时被替换为对应区域的值。字段值不允许手动修改。")
-                                    .font(.caption).foregroundStyle(.secondary)
-
-                                VStack(alignment: .leading, spacing: 4) {
-                                    RegionFieldRow(label: "region-info（销售地区）", value: preset.regionInfo)
-                                    RegionFieldRow(label: "country-of-origin（产地）", value: preset.countryOfOrigin)
-                                    RegionFieldRow(label: "Wi-Fi 国家码（IO80211CountryCode）", value: store.config.security.wifiCountry.isEmpty ? preset.id : store.config.security.wifiCountry)
-                                    RegionFieldRow(label: "5GHz 信道 100–144（DFS）", value: store.config.security.wifi5GHzExt ? "支持" : "不支持")
-                                    RegionFieldRow(label: "6GHz / Wi-Fi 6E", value: store.config.security.wifi6GHz ? "支持" : "不支持")
-                                }
-                                .padding(12)
-                                .background(pageColor, in: RoundedRectangle(cornerRadius: 8))
-                            }
-
-                            Divider()
-
-                            /* 参考信息 */
-                            VStack(alignment: .leading, spacing: 6) {
-                                Text("地区预设").fontWeight(.semibold)
-                                Text("时区和语言只有开启对应开关后才注入；RegionCode 仅供参考。")
-                                    .font(.caption).foregroundStyle(.secondary)
-
-                                VStack(alignment: .leading, spacing: 4) {
-                                    RegionFieldRow(label: "AppleLocale", value: preset.localeID)
-                                    RegionFieldRow(label: "AppleLanguages", value: preset.languages.joined(separator: "\n"))
-                                    RegionFieldRow(label: "时区", value: preset.timezoneID)
-                                    RegionFieldRow(label: "RegionCode", value: preset.regionCode)
-                                }
-                                .padding(12)
-                                .background(pageColor, in: RoundedRectangle(cornerRadius: 8))
+                        } label: {
+                            HStack {
+                                Circle().fill(tint(state)).frame(width: 7, height: 7)
+                                Text(state.rawValue)
+                                Spacer()
+                                Text("\(matches.count) 项").foregroundStyle(.secondary)
                             }
                         }
-                    } else {
-                        Text("开启后将自动覆盖设备树中的地区标识。").foregroundStyle(.secondary)
                     }
-                }.padding(24)
+                }
             }
             Divider()
-            /* 右侧说明面板 */
-            ScrollView {
-                VStack(alignment: .leading, spacing: 20) {
-                    Label("区域标识说明", systemImage: "info.circle").fontWeight(.semibold)
-                    Text("覆盖范围").font(.title3).fontWeight(.semibold)
-                    detail("region-info", "设备树中的销售地区字段（如 CH/A、LL/A）。同型号同地区的机器共享此值。")
-                    detail("country-of-origin", "固件报告的产地信息（如 CHN）。仅在产品中可见，不代表地理位置。")
-                    Divider()
-                    Text("不与唯一标识冲突").font(.callout).fontWeight(.semibold)
-                    Text("地区标识是同地区同型号多台设备共享的属性，修改它不会削弱设备唯一标识的保护效果。伪装的目的是打破「某地区某型号」的统计特征，而不是制造单台唯一性。")
-                        .font(.caption).foregroundStyle(.secondary)
-                    Divider()
-                    Text("进程级覆盖").font(.callout).fontWeight(.semibold)
-                    Text("通过 TZ / LANG / LC_ALL 覆盖 POSIX 程序，并在 libspoof 中覆盖 Foundation / CoreFoundation 的地区、语言和时区读取。不会写入系统偏好或修改 /etc/localtime。")
-                        .font(.caption).foregroundStyle(.secondary)
-                }.frame(maxWidth: .infinity, alignment: .leading).padding(22)
-            }.frame(width: 280).background(panelColor)
+            Text("直接使用当前草稿，无需保存。结果仅代表本次内置探针。").font(.caption).foregroundStyle(.secondary)
+        }.padding(18).studioCard()
+            .onChange(of: region) { _ in reset() }
+            .onChange(of: enabled) { _ in reset() }
+    }
+
+    private func run() {
+        reset()
+        let id = UUID()
+        request = id
+        Task { @MainActor in
+            let result = await Task.detached(priority: .userInitiated) { [region, engine] in
+                try RegionReading.run(region: region, engine: engine)
+            }.result
+            guard request == id else { return }
+            request = nil
+            switch result {
+            case .success(let value): reading = value; checkedAt = Date()
+            case .failure(let failure): error = failure.localizedDescription
+            }
         }
+    }
+
+    private func reset() {
+        request = nil
+        reading = nil
+        checkedAt = nil
+        error = nil
     }
 }

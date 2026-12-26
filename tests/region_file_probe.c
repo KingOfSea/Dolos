@@ -20,14 +20,19 @@ extern CFPropertyListRef _CFPreferencesCopyValueWithContainer(CFStringRef key,
     CFStringRef app, CFStringRef user, CFStringRef host, CFStringRef container)
     __asm("__CFPreferencesCopyValueWithContainer");
 
-static int failures;
+static int checks, failures;
 static void check(int condition, const char *name) {
     printf("%s=%s\n", condition ? "PASS" : "FAIL", name);
+    checks++;
     if (!condition) failures++;
 }
 static int same_file(const char *a, const char *b) {
     FILE *left = fopen(a, "rb"), *right = fopen(b, "rb");
-    if (!left || !right) return 0;
+    if (!left || !right) {
+        if (left) fclose(left);
+        if (right) fclose(right);
+        return 0;
+    }
     unsigned char x[4096], y[4096];
     size_t nx, ny;
     int same = 1;
@@ -36,6 +41,7 @@ static int same_file(const char *a, const char *b) {
         ny = fread(y, 1, sizeof y, right);
         if (nx != ny || memcmp(x, y, nx) != 0) { same = 0; break; }
     } while (nx);
+    if (ferror(left) || ferror(right)) same = 0;
     fclose(left); fclose(right);
     return same;
 }
@@ -53,6 +59,10 @@ static void dictionary(const char *label, CFDictionaryRef dictionary) {
 }
 int main(void) {
     const char *zone = getenv("SPOOF_TIMEZONE");
+    if (!zone || (strcmp(zone, "UTC") != 0 && strcmp(zone, "Asia/Tokyo") != 0)) {
+        fprintf(stderr, "This fixture requires UTC or Asia/Tokyo.\n");
+        return 2;
+    }
     long expectedOffset = strcmp(zone, "UTC") == 0 ? 0 : 9 * 3600;
     char target[PATH_MAX], resolved[PATH_MAX], buffer[PATH_MAX];
     snprintf(target, sizeof target, "/var/db/timezone/zoneinfo/%s", zone);
@@ -66,17 +76,21 @@ int main(void) {
     char *allocated = realpath("/etc/localtime", NULL);
     check(allocated && strstr(allocated, zone), "allocated_realpath_matches_target");
     free(allocated);
-    struct stat linkInfo, fileInfo;
+    struct stat linkInfo, fileInfo = {0}, targetInfo;
     check(lstat("/etc/localtime", &linkInfo) == 0 && S_ISLNK(linkInfo.st_mode) &&
         (size_t)linkInfo.st_size == strlen(target), "lstat_preserves_link_and_target_length");
     check(stat("/etc/localtime", &fileInfo) == 0 && S_ISREG(fileInfo.st_mode), "stat_is_regular_tzif");
+    check(stat(target, &targetInfo) == 0 && fileInfo.st_dev == targetInfo.st_dev &&
+        fileInfo.st_ino == targetInfo.st_ino, "localtime_matches_target_device_and_inode");
     struct stat atInfo;
     check(fstatat(AT_FDCWD, "/etc/localtime", &atInfo, 0) == 0 &&
         fileInfo.st_ino == atInfo.st_ino, "fstatat_matches_stat");
     check(fstatat(AT_FDCWD, "/etc/localtime", &atInfo, AT_SYMLINK_NOFOLLOW) == 0 &&
         S_ISLNK(atInfo.st_mode), "fstatat_nofollow_preserves_link");
     int directory = open("/etc", O_RDONLY | O_DIRECTORY);
-    check(directory >= 0 && readlinkat(directory, "localtime", buffer, sizeof buffer - 1) == length,
+    memset(buffer, 0, sizeof buffer);
+    check(directory >= 0 && length > 0 && readlinkat(directory, "localtime", buffer, sizeof buffer - 1) == length &&
+        strcmp(buffer, target) == 0,
         "readlinkat_etc_matches_target");
     check(directory >= 0 && fstatat(directory, "localtime", &atInfo, 0) == 0 &&
         fileInfo.st_ino == atInfo.st_ino, "openat_etc_metadata_matches");
@@ -115,6 +129,8 @@ int main(void) {
     check(stream && fread(header, 1, 4, stream) == 4 && memcmp(header, "TZif", 4) == 0,
         "legacy_fopen_matches_target");
     if (stream) fclose(stream);
+    char savedZone[128];
+    snprintf(savedZone, sizeof savedZone, "%s", zone);
     const char *oldTZ = getenv("TZ");
     check(oldTZ && strcmp(oldTZ, zone) == 0, "timezone_initial_environment");
     unsetenv("TZ");
@@ -122,9 +138,7 @@ int main(void) {
     tzset();
     time_t now = time(NULL);
     struct tm parts;
-    localtime_r(&now, &parts);
-    char savedZone[128];
-    snprintf(savedZone, sizeof savedZone, "%s", zone);
+    if (!localtime_r(&now, &parts)) return 2;
     printf("timezone_after_unset=env:%s offset:%ld name:%s\n", getenv("TZ") ?: "NULL",
         parts.tm_gmtoff, parts.tm_zone);
     /* tzset() may materialize the configured TZ from the virtual localtime.
@@ -146,5 +160,6 @@ int main(void) {
     check(keys && CFArrayContainsValue(keys, CFRangeMake(0, CFArrayGetCount(keys)), CFSTR("AppleLanguages")),
         "preference_keylist_includes_languages");
     if (keys) CFRelease(keys);
-    return failures ? 1 : 0;
+    printf("COMPLETE=%d\n", checks);
+    return failures || fflush(stdout) != 0 ? 1 : 0;
 }

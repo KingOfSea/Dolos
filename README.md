@@ -10,6 +10,7 @@
 | `spoof.c` → `libspoof.dylib` | 核心注入库，用 dyld `__DATA,__interpose` 替换 API |
 | `spoof_objc.m` | ObjC 运行时钩子（CoreWLAN、MDM、NSXPCConnection 等） |
 | `spoofwrap.c` → `spoofwrap` | 启动器，把 dylib 注入 `DYLD_INSERT_LIBRARIES` 后 exec 目标 |
+| `tests/region_probe.c` → `region_probe` | 供 GUI 与独立区域回归使用的只读探针 |
 | `probe.c` → `probe` | 探针，把所有读指纹的路径各走一遍 |
 | `test.sh` | 端到端回归（含网络原值保留与 IOKit 属性） |
 | `frida/spoof.js` | 给已经在运行的进程用（attach / spawn） |
@@ -17,7 +18,7 @@
 
 ## 快速开始
 
-图形界面：双击「dist/Dolos.app」。支持规则生成、配置持久化、系统程序选择器、新进程启动与已有进程附加。「终端自动应用」可注册 claude、codex 等 zsh 命令：以后照常在终端输入命令，自动使用保存的标识，GUI 无需保持运行。顶部导航栏有**总开关**（关闭并保存后新启动的程序直接运行）和**外观切换**（日间/夜间/跟随系统）。构建和使用方式见 [GUI 说明](gui/README.md)。
+图形界面：双击「dist/Dolos.app」。支持规则生成、配置持久化、系统程序选择器、新进程启动与已有进程附加。「终端自动应用」可注册 claude、codex 等 zsh 命令：以后照常在终端输入命令，自动使用保存的标识，GUI 无需保持运行。工具栏可在 Finder 中定位当前配置。侧栏底部有**总开关**（关闭并保存后新启动的程序直接运行）和**外观切换**（日间/夜间/跟随系统）。升级与使用方式见 [GUI 说明](gui/README.md)，另有 [原生截图和离线交互稿](docs/Dolos-UI/README.md)。
 
 ```bash
 make          # 构建 dylib + 启动器 + 探针
@@ -73,11 +74,19 @@ bash gui/setup-frida.sh         # 在 gui/.venv 中安装 frida
 
 应用内置启动器、探针与两个引擎库。附加引擎在构建时从 `spoof.c` 自动生成，不修改原始 C 文件。运行限制详见 [GUI 说明](gui/README.md#运行限制)。
 
+## 区域诊断与回归
+
+在「区域与语言」页点击「运行诊断」。内置探针使用当前编辑的区域配置，无需保存，也不启动选中的应用。面板分别显示各项的预期值和读取结果。切换配置后需重新诊断。
+
+在仓库根目录执行 `make test-region` 可单独运行区域回归。该命令使用临时配置测试 GUI 启动方案、终端启动方案和命令行参数，检查语言顺序、POSIX 地区、时区偏移和异常退出处理。文件探针分别使用东京和 UTC，直接对照目标 zoneinfo 的设备号、inode 和文件内容。`make test` 也包含这些测试。
+
+区域诊断区分 `CFLocaleCopyCurrent()` 和偏好中的 `AppleLocale`。两者可能不同。例如，本机日本预设下前者返回 `en_US`，后者返回 `ja_JP`。日本用例会检验诊断能否正确标出差异，测试通过不代表所有框架都返回同一地区。删除当前进程的 `TZ` 后调用 `tzset()` 与清空环境后启动新进程是不同情形，后者未验证。系统城市记录和原始偏好文件保留系统值。
+
 ## spoofwrap 参数
 
 区域预设除销售地区与 Wi-Fi 信道外，还可单独启用进程时区、AppleLocale 和首选语言。终端自动应用与新进程启动均只改变目标进程及其成功继承环境的子进程，不修改本机时区、系统语言或 `/etc/localtime`。关闭这些选项时保留原值。
 
-- POSIX `date`、`locale`、Python、Node 使用启动环境中的 `TZ`、`LANG`、`LC_ALL`。
+- GUI、终端自动应用和 `spoofwrap` 共用 POSIX 地区转换规则。启用地区格式时优先采用解析后的 Locale，否则采用首选语言第一项。语言和地区转换为 `语言_地区.UTF-8`，例如 `zh-Hant-TW` 转为 `zh_TW.UTF-8`。两项均关闭时保留原来的 `LANG` 和 `LC_ALL`。实际可用地区取决于本机安装情况，诊断会检查 `setlocale()`。
 - Foundation / CoreFoundation 的 `Locale.current`、`TimeZone.current`、`CFPreferencesCopyAppValue`、`CFLocaleCopyPreferredLanguages` 等读取由引擎覆盖。`defaults read -g` 使用的批量、单键容器偏好接口也覆盖 `AppleLocale` 和 `AppleLanguages`。
 - 开启时区后，`/etc/localtime` 在目标进程内映射到系统已安装的对应 zoneinfo。`readlink`、常见 `realpath`、`open`、`stat` 和 `*at` 变体保持一致，Python 直接解析 TZif 文件、清除 `TZ` 后执行 `tzset()` 也不会回退到真实系统时区。`unsetenv("TZ")` 仍按 POSIX 语义生效；随后 `tzset()` 可以恢复目标 `TZ`，不能据此判断系统配置泄漏。
 - Swift Foundation 的 `URL.resolvingSymlinksInPath()` 在新版 macOS 中不经过 libc `realpath` 或 Objective-C 的同名接口，目前不承诺覆盖这一条特殊路径。
@@ -95,8 +104,8 @@ bash gui/setup-frida.sh         # 在 gui/.venv 中安装 frida
 | `-m MAC` | `SPOOF_MAC` | 各网卡 MAC 的稳定派生种子，不再给所有网卡分配同一地址 |
 | `-i IF=MAC` | `SPOOF_MAC_<if>` | 单网卡显式地址，可重复多次；优先于派生值 |
 | `--timezone ID` | `SPOOF_TIMEZONE`、`TZ` | 目标进程的 IANA 时区 |
-| `--locale ID` | `SPOOF_LOCALE` | 目标进程的 AppleLocale / Locale.current |
-| `--languages LIST` | `SPOOF_LANGUAGES` | 有序首选语言列表，逗号分隔 |
+| `--locale ID` | `SPOOF_LOCALE`、`LANG`、`LC_ALL` | 地区格式和 POSIX 地区 |
+| `--languages LIST` | `SPOOF_LANGUAGES` | 逗号分隔的有序语言列表。未指定 `--locale` 时按首项设置 `LANG` 和 `LC_ALL` |
 | `-v` | `SPOOF_VERBOSE=1` | 每次改写打到 stderr |
 
 ## hook 覆盖范围
@@ -154,7 +163,7 @@ frida-trace -f /path/to/tool \
 
 ### 总开关（enabled 字段）
 
-GUI 顶部导航栏有「总开关」Toggle。关闭后所有 `SPOOF_*` 环境变量和 `DYLD_INSERT_LIBRARIES` 都不会注入，目标程序直接读到真实值。终端命令（claude、codex 等）同样不再注入。旧配置文件没有 `enabled` 字段时默认开启。
+GUI 侧栏底部有「总开关」。关闭后所有 `SPOOF_*` 环境变量和 `DYLD_INSERT_LIBRARIES` 都不会注入，目标程序直接读到真实值。终端命令（claude、codex 等）同样不再注入。旧配置文件没有 `enabled` 字段时默认开启。
 
 ### 终端命令不生效（显示真机值）
 
@@ -185,7 +194,7 @@ codex 或 Claude Code 的 `code-mode-host` 是常驻 gRPC 进程，由 IDE/插�
 
 - **「当前值不符合长度、前后缀或字符集规则」**：通常是字符集变更导致（如序列号去掉了 O/I）。应用保留原值。按提示修改规则、手动编辑值或点击「生成」，确认后保存。
 - **「MAC 前缀应为 1–5 组十六进制字节」**：检查 MAC 种子或单网卡字段的前缀格式是否正确，如 `02` 或 `02:AA`。
-- **「配置文件版本或字段结构不正确」**：说明 config.json 结构损坏。可删除 `~/Library/Application Support/dolos/config.json` 后重新打开 GUI，会自动生成新配置。
+- **「配置文件版本或字段结构不正确」**：请用「在 Finder 中显示配置」定位并备份当前文件，检查版本和字段结构，必要时从同目录的 History 中恢复有效快照。
 
 ### 已运行进程的注入
 

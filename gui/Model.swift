@@ -70,8 +70,8 @@ struct IdentityField: Codable, Equatable, Identifiable {
         "model":        ["iokit_model"],
         "hostname":     ["hostname"],
         "disk":         ["vol_uuid(/)"],
-        "wifi-mac":     ["wifi0_mac"],
-        "bt-mac":       ["bt0_mac"],
+        "wifi-mac":     ["wifi0_mac", "wifi_local_mac"],
+        "bt-mac":       ["bt0_mac", "bt_local_mac"],
         "ssd":          ["ssd_serial"],
         "battery":      ["battery_serial"],
         "coverglass":   ["coverglass_serial"],
@@ -93,6 +93,7 @@ struct IdentityField: Codable, Equatable, Identifiable {
             guard kv.count == 2, let key = kv.first, let value = kv.last else { continue }
             if keys.contains(String(key)) {
                 let v = String(value)
+                guard !v.isEmpty, !v.hasPrefix("<") else { continue }
                 if id == "ecid" && v.hasPrefix("0x") { return String(v.dropFirst(2)).uppercased() }
                 if id == "bt-mac" { return v.uppercased() }
                 return v
@@ -384,14 +385,6 @@ struct RegionConfig: Codable, Equatable {
         return (timezone, locale, languages)
     }
 
-    var posixLocale: String? {
-        guard localeEnabled || languagesEnabled else { return nil }
-        if localeEnabled && !localeID.isEmpty { return localeID }
-        if languagesEnabled, let language = languages.first { return language.replacingOccurrences(of: "-", with: "_") }
-        /* 空自定义值跟随地区预设，不能因无手动输入而丢失 POSIX locale。 */
-        return ""
-    }
-
     var validationError: String? {
         guard enabled else { return nil }
         if timezoneEnabled && !timezoneID.isEmpty && TimeZone(identifier: timezoneID) == nil { return "时区必须是有效的 IANA 标识，例如 America/New_York。" }
@@ -448,6 +441,22 @@ struct SecurityConfig: Codable, Equatable {
     var wifi6GHz = false             /* 在支持信道中注入 6GHz */
     var wifi5GHzExt = false          /* 注入 5GHz 100–144 信道 */
 
+    init() {}
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        wifiBeforeRegion = try values.decodeIfPresent(WiFiSettings.self, forKey: .wifiBeforeRegion)
+        spoofSIP = try values.decode(Bool.self, forKey: .spoofSIP)
+        sipEnabled = try values.decode(Bool.self, forKey: .sipEnabled)
+        mdmEmpty = try values.decode(Bool.self, forKey: .mdmEmpty)
+        wifiCountry = try values.decode(String.self, forKey: .wifiCountry)
+        wifiLocale = try values.decode(String.self, forKey: .wifiLocale)
+        wifiPhyModes = try values.decode(String.self, forKey: .wifiPhyModes)
+        wifi6GHz = try values.decode(Bool.self, forKey: .wifi6GHz)
+        // Early v1 snapshots predate this switch. Do not infer it from the current preset.
+        wifi5GHzExt = try values.decodeIfPresent(Bool.self, forKey: .wifi5GHzExt) ?? false
+    }
+
     var environment: [String: String] {
         var result: [String: String] = [:]
         if spoofSIP { result["SPOOF_SIP"] = sipEnabled ? "Enabled" : "Disabled" }
@@ -461,6 +470,12 @@ struct SecurityConfig: Codable, Equatable {
     }
 }
 
+struct ProcessEntry: Identifiable, Codable, Equatable {
+    var pid: String
+    var name: String
+    var id: String { pid }
+}
+
 struct TargetConfiguration: Codable, Equatable {
     var mode: TargetMode = .launch
     var program = ""
@@ -468,6 +483,48 @@ struct TargetConfiguration: Codable, Equatable {
     var directory = ""
     var pid = ""
     var processName = ""
+    // Older files store only the current selection. Keep those keys for compatibility.
+    private(set) var processEntries: [ProcessEntry]?
+    var listedProcesses: [ProcessEntry] {
+        if let processEntries { return processEntries }
+        return pid.isEmpty && processName.isEmpty ? [] : [ProcessEntry(pid: pid, name: processName)]
+    }
+
+    mutating func selectEntry(_ entry: ProcessEntry) {
+        pid = entry.pid
+        processName = entry.name
+    }
+
+    mutating func putEntry(_ entry: ProcessEntry, replacing oldPID: String? = nil) throws {
+        var rows = listedProcesses
+        if let oldPID {
+            guard let i = rows.firstIndex(where: { $0.pid == oldPID }) else {
+                throw AppError.message("所选条目已移除。")
+            }
+            guard oldPID == entry.pid || !rows.contains(where: { $0.pid == entry.pid }) else {
+                throw AppError.message("此 PID 已在列表中，请选择其他进程。")
+            }
+            rows[i] = entry
+        } else if let existing = rows.first(where: { $0.pid == entry.pid }) {
+            selectEntry(existing)
+            return
+        } else {
+            rows.append(entry)
+        }
+        processEntries = rows
+        selectEntry(entry)
+    }
+
+    mutating func removeEntry(_ removed: String) {
+        var rows = listedProcesses
+        guard let i = rows.firstIndex(where: { $0.pid == removed }) else { return }
+        rows.remove(at: i)
+        processEntries = rows.isEmpty ? nil : rows
+        if pid == removed {
+            selectEntry(rows.isEmpty ? ProcessEntry(pid: "", name: "") : rows[min(i, rows.count - 1)])
+        }
+    }
+
     var python = ""
     var verbose = false
     var ifconfigMAC: Bool? = nil // Missing in older saved configurations means disabled.
@@ -608,22 +665,22 @@ struct AppConfiguration: Codable, Equatable {
         if let preset = activeRegionPreset {
             result.merge(preset.environment) { _, new in new }
             let localized = region.resolved(preset)
-            if let timezone = localized.timezone { result["SPOOF_TIMEZONE"] = timezone }
+            if let timezone = localized.timezone {
+                result["SPOOF_TIMEZONE"] = timezone
+                result["TZ"] = timezone
+            }
             if let locale = localized.locale { result["SPOOF_LOCALE"] = locale }
             if let languages = localized.languages { result["SPOOF_LANGUAGES"] = languages.joined(separator: ",") }
+            var posix = [CChar](repeating: 0, count: 16)
+            if dolos_posix_locale(localized.locale, localized.languages?.first, &posix, posix.count) != 0 {
+                let value = String(cString: posix)
+                result["LANG"] = value
+                result["LC_ALL"] = value
+            }
         }
         result.merge(security.environment) { _, new in new }
         if target.ifconfigMAC == true { result["SPOOF_IFCONFIG_MAC"] = "1" }
         if target.verbose { result["SPOOF_VERBOSE"] = "1" }
-        if region.enabled, let preset = activeRegionPreset {
-            let localized = region.resolved(preset)
-            if let timezone = localized.timezone { result["TZ"] = timezone }
-            if let configured = region.posixLocale {
-                let posixLocale = configured.isEmpty ? (localized.locale ?? preset.localeID) : configured
-                result["LANG"] = posixLocale + ".UTF-8"
-                result["LC_ALL"] = posixLocale + ".UTF-8"
-            }
-        }
         return result
     }
     mutating func generate(ids: Set<String>) throws {
@@ -639,6 +696,12 @@ struct AppConfiguration: Codable, Equatable {
             "ssd": .serial, "battery": .serial, "coverglass": .serial,
             "panel": .serial, "als": .serial, "kbd": .serial, "touchid": .serial,
         ]
+        if let rows = target.processEntries {
+            guard Set(rows.map(\.pid)).count == rows.count,
+                  rows.contains(ProcessEntry(pid: target.pid, name: target.processName)) else {
+                throw AppError.message("已有进程列表中的 PID 重复或当前选择无效。")
+            }
+        }
         guard Set(programs.map(\.id)).count == programs.count else { throw AppError.message("配置中的程序 ID 重复。") }
         guard version == 1, fields.count == kinds.count, Set(fields.map(\.id)) == Set(kinds.keys), fields.allSatisfy({ kinds[$0.id] == $0.kind }) else { throw AppError.message("配置文件版本或字段结构不正确。原文件未被覆盖。") }
     }

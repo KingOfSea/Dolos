@@ -26,7 +26,7 @@ struct ControllerTests {
         let engine = EnginePaths(directory: root)
         let store = ConfigurationStore(url: root.appendingPathComponent("config.json"))
         func openController() -> StudioController { StudioController(engine: engine, configURL: store.url) }
-        let largeProbe = "#!/bin/sh\n/usr/bin/yes padded | /usr/bin/head -n 40000\necho iokit_serial=TESTVALUE\n"
+        let largeProbe = "#!/bin/sh\n/usr/bin/yes padded | /usr/bin/head -n 40000\necho iokit_serial=TESTVALUE\necho iokit_mlb=BOARDTEST\necho wifi0_mac=\\<null\\>\necho wifi_local_mac=02:aa:bb:cc:dd:ee\necho getifaddrs:en7=02:00:00:00:00:07\n"
         try largeProbe.write(to: engine.probe, atomically: true, encoding: .utf8)
         try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: engine.probe.path)
         let controller = openController()
@@ -34,6 +34,28 @@ struct ControllerTests {
             controller.config.fields.first { $0.id == "serial" }?.realValue == "TESTVALUE"
         }
         try check(!controller.dirty, "probe values are transient")
+        let board = controller.config.fields.first { $0.id == "mlb" }!
+        try check(!board.enabled && controller.originalValue(for: board) == "BOARDTEST", "disabled fields still have originals")
+        let wifi = controller.config.fields.first { $0.id == "wifi-mac" }!
+        try check(controller.originalValue(for: wifi) == "02:aa:bb:cc:dd:ee", "skip missing probe values")
+        var iface = controller.config.fields.first { $0.id == "interface" }!
+        iface.interface = "en7"
+        try check(controller.originalValue(for: iface) == "02:00:00:00:00:07", "read original by interface name")
+        iface.interface = "en8"
+        try check(controller.originalValue(for: iface) == "未提供", "do not reuse another interface value")
+        let raw = try JSONEncoder().encode(controller.config)
+        try check(!String(decoding: raw, as: UTF8.self).contains("BOARDTEST"), "do not persist original values")
+        var legacy = try JSONSerialization.jsonObject(with: raw) as! [String: Any]
+        var security = legacy["security"] as! [String: Any]
+        security.removeValue(forKey: "wifi5GHzExt")
+        security["wifiCountry"] = "FR"
+        legacy["security"] = security
+        let legacyData = try JSONSerialization.data(withJSONObject: legacy)
+        try legacyData.write(to: store.url)
+        let previous = openController()
+        try check(previous.loadFailure == nil && !previous.config.security.wifi5GHzExt && previous.config.security.wifiCountry == "FR",
+                  "load earlier Wi-Fi schema without changing saved settings")
+        try check(try Data(contentsOf: store.url) == legacyData, "reading a legacy file never rewrites it")
         var invalid = controller.config
         invalid.fields[1].value = "invalid"
         try store.save(invalid)
@@ -65,6 +87,16 @@ struct ControllerTests {
         try check(try fm.attributesOfItem(atPath: second.path)[.posixPermissions] as? Int == 0o600, "private history")
         controller.config.selectRegion("CN")
         try check(controller.save(), "save second region")
+        let mainFile = try Data(contentsOf: store.url)
+        controller.config.selectRegion("JP")
+        controller.applyHistory(first, asDraft: true)
+        try check(controller.dirty && controller.config.region.presetID == "US" && controller.saved.region.presetID == "CN",
+                  "history preview replaces the draft only")
+        try check(try Data(contentsOf: store.url) == mainFile, "draft keeps the saved file intact")
+        try check(try controller.history.map { try store.loadHistory($0.name) }.contains { $0.region.presetID == "JP" },
+                  "unsaved edits backed up before loading draft")
+        controller.revert()
+        try check(!controller.dirty && controller.config.region.presetID == "CN", "undo history draft")
         controller.applyHistory(first)
         try check(!controller.dirty && controller.config.region.presetID == "US" && controller.error == nil, "history clean state")
         try check(try store.load() == controller.saved, "history committed to disk")
@@ -102,6 +134,45 @@ struct ControllerTests {
         try check(controller.config.programs.map(\.program) == ["/bin/echo", "/bin/sh"], "adding a program preserves the previous target")
         try controller.setProgram(URL(fileURLWithPath: "/usr/bin/true"), replacing: firstID)
         try check(controller.config.programs.map(\.program) == ["/usr/bin/true", "/bin/sh"], "replace only requested entry")
+        let entries = openController()
+        entries.config.target.mode = .attach
+        entries.config.target.pid = "12001"
+        entries.config.target.processName = "Legacy"
+        let originalTarget = entries.config.target
+        try check(originalTarget.listedProcesses == [ProcessEntry(pid: "12001", name: "Legacy")],
+                  "old single target displays as one row")
+        let next = ProcessEntry(pid: "12002", name: "Second")
+        try entries.config.target.putEntry(next)
+        try check(entries.config.target.listedProcesses.map(\.name) == ["Legacy", "Second"],
+                  "adding a process keeps legacy row")
+        try entries.config.target.putEntry(ProcessEntry(pid: next.pid, name: "Duplicate"))
+        try check(entries.config.target.listedProcesses.last == next, "duplicate PID preserves the original name")
+        let unchanged = entries.config.target
+        var rejected = false
+        do { try entries.config.target.putEntry(next, replacing: "12001") } catch { rejected = true }
+        try check(rejected && unchanged == entries.config.target, "editing to a duplicate leaves both rows intact")
+        rejected = false
+        do { try entries.editProcessEntry(pid: "-1", name: "Invalid") } catch { rejected = true }
+        try check(rejected && unchanged == entries.config.target, "failed PID check leaves draft intact")
+        let replacement = ProcessEntry(pid: "12003", name: "Edited")
+        try entries.config.target.putEntry(replacement, replacing: "12002")
+        try check(entries.config.target.listedProcesses == [originalTarget.listedProcesses[0], replacement],
+                  "editing only changes the requested entry")
+        entries.verifiedPID = "12003"
+        entries.selectProcessEntry("12001")
+        try check(entries.config.target.processName == "Legacy" && entries.verifiedPID.isEmpty, "switch invalidates PID check")
+        try check(entries.save(), "save process rows")
+        let reloaded = openController()
+        try check(!reloaded.dirty && reloaded.config.target == entries.config.target && !reloaded.hasVerifiedSelection,
+                  "saved process list and selection persist without verification")
+        reloaded.removeProcessEntry("12001")
+        try check(reloaded.config.target.pid == "12003" && reloaded.config.target.listedProcesses == [replacement],
+                  "removing active entry selects remaining neighbor")
+        reloaded.removeProcessEntry("12003")
+        try check(reloaded.config.target.listedProcesses.isEmpty && reloaded.config.target.pid.isEmpty,
+                  "removing last entry clears legacy selection")
+        reloaded.revert()
+        try check(reloaded.config.target == entries.config.target, "undo restores removed process rows")
         controller.config.enabled = false
         let program = LaunchProgram(name: "A", program: "/bin/sh", arguments: "-c\n/bin/sleep 0.4; echo first; exec /bin/sleep 8")
         let other = LaunchProgram(name: "B", program: "/bin/echo", arguments: "second")

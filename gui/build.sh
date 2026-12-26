@@ -7,11 +7,13 @@ APP_DIR="$PROJECT_DIR/dist/Dolos.app"
 ENGINE_DIR="$APP_DIR/Contents/Resources/Engine"
 mkdir -p "$BUILD_DIR" "$APP_DIR/Contents/MacOS" "$ENGINE_DIR"
 make -C "$PROJECT_DIR" all
+mkdir -p "$APP_DIR/Contents/Resources/RegionArt"
+cp "$GUI_DIR"/RegionArt/*.jpg "$APP_DIR/Contents/Resources/RegionArt/"
 python3 "$GUI_DIR/generate_attach.py" "$PROJECT_DIR/spoof.c" "$BUILD_DIR/attach_engine.c"
 xcrun clang -O2 -Wall -Wextra -arch arm64 -arch arm64e -fPIC -dynamiclib \
   "$BUILD_DIR/attach_engine.c" -o "$ENGINE_DIR/libspoof-attach.dylib" \
   -framework IOKit -framework CoreFoundation
-cp "$PROJECT_DIR/spoofwrap" "$PROJECT_DIR/libspoof.dylib" "$PROJECT_DIR/probe" "$ENGINE_DIR/"
+cp "$PROJECT_DIR/spoofwrap" "$PROJECT_DIR/libspoof.dylib" "$PROJECT_DIR/probe" "$PROJECT_DIR/region_probe" "$ENGINE_DIR/"
 cp "$GUI_DIR/attach.js" "$GUI_DIR/attach_driver.py" "$BUILD_DIR/attach_engine.json" "$ENGINE_DIR/"
 
 # ---- 图标 ----
@@ -39,11 +41,11 @@ if [ -x "$GUI_DIR/.venv/bin/python3" ]; then
 else
   command -v python3 > "$ENGINE_DIR/python-path.txt"
 fi
-xcrun swiftc -swift-version 5 -O -target arm64-apple-macosx13.0 \
+xcrun swiftc -swift-version 5 -import-objc-header "$GUI_DIR/../region_locale.h" -O -target arm64-apple-macosx13.0 \
   "$GUI_DIR/Model.swift" "$GUI_DIR/TerminalIntegration.swift" "$GUI_DIR/TerminalMain.swift" \
   -o "$ENGINE_DIR/dolos-run"
-xcrun swiftc -swift-version 5 -O -target arm64-apple-macosx13.0 \
-  "$GUI_DIR/Model.swift" "$GUI_DIR/TerminalIntegration.swift" "$GUI_DIR/Controller.swift" "$GUI_DIR/App.swift" "$GUI_DIR/RegionView.swift" "$GUI_DIR/SecurityView.swift" \
+xcrun swiftc -swift-version 5 -import-objc-header "$GUI_DIR/../region_locale.h" -O -target arm64-apple-macosx13.0 \
+  "$GUI_DIR/Model.swift" "$GUI_DIR/TerminalIntegration.swift" "$GUI_DIR/Controller.swift" "$GUI_DIR/App.swift" "$GUI_DIR/RegionDiagnostics.swift" "$GUI_DIR/RegionView.swift" "$GUI_DIR/SecurityView.swift" \
   -o "$APP_DIR/Contents/MacOS/DolosApp" \
   -framework SwiftUI -framework AppKit -framework UniformTypeIdentifiers
 cat > "$APP_DIR/Contents/Info.plist" <<'PLIST'
@@ -55,8 +57,8 @@ cat > "$APP_DIR/Contents/Info.plist" <<'PLIST'
 <key>CFBundleIdentifier</key><string>local.dolos.app</string>
 <key>CFBundleExecutable</key><string>DolosApp</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>1.3.0</string>
-<key>CFBundleVersion</key><string>4</string>
+<key>CFBundleShortVersionString</key><string>2.0.1</string>
+<key>CFBundleVersion</key><string>6</string>
 <key>LSMinimumSystemVersion</key><string>13.0</string>
 <key>NSHighResolutionCapable</key><true/>
 <key>CFBundleIconFile</key><string>dolos.icns</string>
