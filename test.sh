@@ -124,6 +124,15 @@ printf '%s\n' "$region_out" | grep -q '^posix_time=.*-0[45]00' && ok "POSIX loca
 printf '%s\n' "$region_out" | grep -q '^system_proxy=' && ok "SystemConfiguration 代理查询不会触发偏好空指针" || bad "SystemConfiguration 代理查询失败"
 printf '%s\n' "$region_out"
 
+echo "== 9.1 系统时区文件、偏好枚举与 POSIX 回退 =="
+clang -O2 tests/region_file_probe.c -o gui/build/region_file_probe -framework CoreFoundation || { echo "区域文件探针构建失败"; exit 1; }
+region_files=$(./spoofwrap --timezone Asia/Tokyo --locale ja_JP --languages ja-JP -- ./gui/build/region_file_probe)
+printf '%s\n' "$region_files"
+failed_region_files=$(printf '%s\n' "$region_files" | grep -c '^FAIL=')
+[ "$failed_region_files" -eq 0 ] && ok "readlink/realpath/open/stat/TZif/tzset 与 defaults 枚举一致" || bad "系统时区或偏好读取仍有泄漏"
+python_zone=$(./spoofwrap --timezone Asia/Tokyo -- /usr/bin/python3 -c 'import os,time; os.environ.pop("TZ",None); time.tzset(); print(time.tzname, os.getenv("TZ"))')
+printf '%s\n' "$python_zone" | grep -q "('JST', 'JST') None" && ok "Python 清除 TZ 后 tzset 仍使用目标时区" || bad "Python 清除 TZ 后回退真实时区"
+
 echo "== 10. 边界与错误处理 =="
 # 非法 MAC：应只警告，不影响其它 hook，进程正常退出
 out=$(./spoofwrap -m "not-a-mac" -u "$FAKE_UUID" ./probe 2>/dev/null)

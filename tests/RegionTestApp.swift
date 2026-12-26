@@ -9,9 +9,13 @@ struct NativeRegionResult: Codable {
     let abbreviation: String
     let offset: Int
     let defaultsLocale: String
+    let globalDefaultsLocale: String
+    let globalDefaultsLanguages: [String]
+    let enumeratedDefaultsLocale: String
     let cfLocale: String
     let cfTimeZone: String
     let posixOffset: Int
+    let timeZoneLink: String
 
     static func read() -> NativeRegionResult {
         let now = Date()
@@ -28,9 +32,15 @@ struct NativeRegionResult: Codable {
             abbreviation: zone.abbreviation(for: now) ?? "",
             offset: zone.secondsFromGMT(for: now),
             defaultsLocale: UserDefaults.standard.string(forKey: "AppleLocale") ?? "",
+            globalDefaultsLocale: CFPreferencesCopyValue("AppleLocale" as CFString,
+                kCFPreferencesAnyApplication, kCFPreferencesCurrentUser, kCFPreferencesAnyHost) as? String ?? "",
+            globalDefaultsLanguages: CFPreferencesCopyValue("AppleLanguages" as CFString,
+                kCFPreferencesAnyApplication, kCFPreferencesCurrentUser, kCFPreferencesAnyHost) as? [String] ?? [],
+            enumeratedDefaultsLocale: UserDefaults.standard.dictionaryRepresentation()["AppleLocale"] as? String ?? "",
             cfLocale: cfLocale,
             cfTimeZone: cfZone,
-            posixOffset: Int(parts.tm_gmtoff)
+            posixOffset: Int(parts.tm_gmtoff),
+            timeZoneLink: (try? FileManager.default.destinationOfSymbolicLink(atPath: "/etc/localtime")) ?? ""
         )
     }
 }

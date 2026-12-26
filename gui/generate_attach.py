@@ -6,7 +6,11 @@ import sys
 
 source = pathlib.Path(sys.argv[1]).read_text()
 output = pathlib.Path(sys.argv[2])
-pairs = re.findall(r"^DYLD_INTERPOSE\((\w+),\s*(\w+)\)", source, re.M)
+# Interposed functions are static in the launch build. Keep the same symbols
+# in the attach library even when its original-function pointers start NULL;
+# the runtime supplies those pointers after resolving optional private APIs.
+source = re.sub(r"^static ((?:[A-Za-z_]\w*\s+)+(?:\*+\s*)?)(my_\w+)\(", r"\1\2(", source, flags=re.M)
+pairs = re.findall(r"^DYLD_INTERPOSE\((\w+),\s*([^\s)]+)\)", source, re.M)
 if not pairs:
     raise SystemExit("No interpose functions found; refusing to build an empty attach engine.")
 source, count = re.subn(

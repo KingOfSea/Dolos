@@ -32,25 +32,50 @@ with tempfile.TemporaryDirectory(prefix="dolos-terminal-") as directory:
     config = root / "config.json"
     fields = []
     values = [
-        ("uuid", "uuid", "D37254A6-8C91-4B20-A7E3-9F160C82D5B4"),
+        ("uuid", "uuid", "D37254A6-8C91-5B20-A7E3-9F160C82D5B4"),
         ("serial", "serial", "C02ABCDEFGH1"),
         ("mlb", "serial", "C027123456789ABCD"),
         ("model", "model", "Mac15,7"),
         ("hostname", "hostname", "test-mac"),
+        ("ecid", "ecid", "0123456789ABCDEF"),
         ("disk", "uuid", "7B129E30-5A64-48C2-93D1-E60F4A872B09"),
         ("mac", "mac", "02:11:22:33:44:55"),
         ("interface", "mac", "02:AA:BB:CC:DD:66"),
+        ("wifi-mac", "mac", "60:3E:5F:AA:BB:CC"),
+        ("bt-mac", "mac", "60:3E:5F:AA:BB:CD"),
+        ("ssd", "serial", "0123456789ABCDEF"),
+        ("battery", "serial", "ABCDEFGHJKLMNPQRST"),
+        ("coverglass", "serial", "ABCDEFGHJKLMNPQRS"),
+        ("panel", "serial", "ABCDEFGHJKLMNPQRS"),
+        ("als", "serial", "0123456789ABCDEF"),
+        ("kbd", "serial", "FM7ABCDEFGHJKL+ARMT"),
+        ("touchid", "serial", "0123456789abcdef0123456789abcdef"),
     ]
     for field_id, kind, value in values:
+        alphabet = "lowerHex" if field_id == "touchid" else "hex" if field_id in ("ecid", "ssd", "als") else "lowerDigits" if kind == "hostname" else "upperDigits"
         fields.append(dict(id=field_id, title=field_id, subtitle=field_id, kind=kind,
-                           enabled=True, value=value, interface="en0",
+                           enabled=field_id in ("uuid", "serial", "mlb", "model", "hostname", "disk", "mac", "interface"),
+                           value=value.upper() if field_id in ("wifi-mac", "bt-mac") else value, interface="en0",
                            rule=dict(length=len(value), prefix="02" if kind == "mac" else "",
-                                     suffix="", alphabet="lowerDigits" if kind == "hostname" else "upperDigits")))
+                                     suffix="+ARMT" if field_id == "kbd" else "", alphabet=alphabet)))
+    for field in fields:
+        if field["id"] == "uuid": field["rule"]["prefix"] = "D"
+        elif field["id"] == "disk": field["rule"]["prefix"] = "7"
+        elif field["id"] == "mlb": field["rule"]["prefix"] = "C027123456789ABCD"[:-1]
+        elif field["id"] in ("wifi-mac", "bt-mac"): field["rule"]["prefix"] = "60:3E:5F"
+        elif field["id"] == "serial": field["rule"]["prefix"] = "C02"
+        elif field["id"] == "battery": field["rule"]["prefix"] = "ABCDEFGHJKLMNPQRST"[:-1]
+        elif field["id"] == "coverglass": field["rule"]["prefix"] = "ABCDEFGHJKLMNPQRS"[:-1]
+        elif field["id"] == "panel": field["rule"]["prefix"] = "ABCDEFGHJKLMNPQRS"[:-1]
+        elif field["id"] == "ssd": field["rule"]["prefix"] = "0123456789ABCDEF"[:-1]
+        elif field["id"] == "als": field["rule"]["prefix"] = "0123456789ABCDEF"[:-1]
+        elif field["id"] == "touchid": field["rule"]["prefix"] = "0123456789abcdef0123456789abcdef"[:-1]
+        elif field["id"] == "kbd": field["rule"]["prefix"] = "FM7"
     data = dict(version=1, fields=fields,
                 target=dict(mode="attach", program="/deliberately/invalid", arguments="ignored",
                             directory="/deliberately/invalid", pid="", processName="", python="", verbose=False))
     def save():
-        config.write_text(json.dumps(data))
+        config.write_text(json.dumps(data | {"fields": [f | {"value": f["value"]} for f in fields]}))
     save()
     env = dict(os.environ, DOLOS_CONFIG=str(config))
     def run(program, args=(), custom_env=None):
@@ -66,20 +91,22 @@ with tempfile.TemporaryDirectory(prefix="dolos-terminal-") as directory:
     output = json.loads(result.stdout)
     check(output["args"] == special, "arguments preserved literally including empty and newline")
     check(Path(output["cwd"]).resolve() == root.resolve(), "calling project directory preserved")
-    check(all(output["env"][key] == value[2] for key, value in zip(keys, values)), "all eight saved fields forwarded")
+    enabled_values = [value for value in values if value[0] in ("uuid", "serial", "mlb", "model", "hostname", "disk", "mac", "interface")]
+    check(all(output["env"][key] == value[2] for key, value in zip(keys, enabled_values)), "all eight saved fields forwarded")
     check("DYLD_INSERT_LIBRARIES" in output["env"], "injection requested for enabled fields")
     check(run(node, ["-e", "process.exit(23)"]).returncode == 23, "target exit status preserved")
     check(run("node", ["--version"]).returncode == 0, "PATH lookup supported")
     baseline_probe = subprocess.check_output([str(engine / "probe")], text=True, env={k:v for k,v in os.environ.items() if not k.startswith(("SPOOF_", "DYLD_"))})
     probe = run(engine / "probe")
     check(probe.returncode == 0, "real engine probe runs")
-    check(all(value.lower() in probe.stdout.lower() for field_id, _, value in values if field_id != "mac"), "real API probe sees explicit saved values")
+    check(all(value.lower() in probe.stdout.lower() for field_id, _, value in enabled_values if field_id != "mac"), "real API probe sees explicit saved values")
     identity = dict(line.split("=", 1) for line in probe.stdout.splitlines() if line.startswith("iokitmac_"))
     observed = {}
+    enabled_map = {value[0]: value[2] for value in enabled_values}
     for key, value in identity.items():
         name = key.split(":")[1]
         digest = hashlib.sha256(b"dolos/mac/v1\0" + bytes.fromhex("021122334455") + name.encode()).digest()
-        expected = values[-1][2].lower() if name == "en0" else ":".join(f"{x:02x}" for x in b"\x02" + digest[1:6])
+        expected = enabled_map["interface"].lower() if name == "en0" else ":".join(f"{x:02x}" for x in b"\x02" + digest[1:6])
         check(value.lower() == expected, "IOKit uses interface-specific stable MAC: " + key)
         observed[name] = value.lower()
     check(len(observed) >= 6 and len(set(observed.values())) == len(observed), "six or more interfaces have distinct addresses")
@@ -97,15 +124,15 @@ with tempfile.TemporaryDirectory(prefix="dolos-terminal-") as directory:
     check(ether(run(ifconfig_command, ["en0"]).stdout) == ether(direct_baseline), "ifconfig opt-in defaults off")
     data["target"]["ifconfigMAC"] = True
     save()
-    check(ether(run(ifconfig_command, ["en0"]).stdout) == values[-1][2], "ifconfig opt-in displays explicit en0 address")
+    check(ether(run(ifconfig_command, ["en0"]).stdout) == enabled_map["interface"], "ifconfig opt-in displays explicit en0 address")
     child = "process.stdout.write(require('child_process').execFileSync('/sbin/ifconfig',['en0']))"
     shell_child = "process.stdout.write(require('child_process').execSync('/sbin/ifconfig en0'))"
-    check(ether(run(node, ["-e", child]).stdout) == values[-1][2], "CLI execFile ifconfig child sees configured en0")
-    check(ether(run(node, ["-e", shell_child]).stdout) == values[-1][2], "CLI shell ifconfig child sees configured en0")
+    check(ether(run(node, ["-e", child]).stdout) == enabled_map["interface"], "CLI execFile ifconfig child sees configured en0")
+    check(ether(run(node, ["-e", shell_child]).stdout) == enabled_map["interface"], "CLI shell ifconfig child sees configured en0")
     check(network(run(engine / "probe").stdout) == network(baseline_probe), "ifconfig opt-in does not rewrite ordinary process network APIs")
     check(ether(subprocess.check_output([ifconfig_command, "en0"], text=True)) == ether(direct_baseline),
           "system ifconfig outside wrapper remains unchanged")
-    data["fields"][0]["value"] = "837254A6-8C91-4B20-A7E3-9F160C82D5B4"
+    data["fields"][0]["value"] = "837254A6-8C91-5B20-A7E3-9F160C82D5B4"
     save()
     check(json.loads(run(node, ["-e", js]).stdout)["env"]["SPOOF_UUID"] == data["fields"][0]["value"],
           "next launch reads newly saved values")

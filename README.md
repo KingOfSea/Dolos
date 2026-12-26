@@ -72,9 +72,11 @@ bash gui/setup-frida.sh         # 在 gui/.venv 中安装 frida
 区域预设除销售地区与 Wi-Fi 信道外，还可单独启用进程时区、AppleLocale 和首选语言。终端自动应用与新进程启动均只改变目标进程及其成功继承环境的子进程，不修改本机时区、系统语言或 `/etc/localtime`。关闭这些选项时保留原值。
 
 - POSIX `date`、`locale`、Python、Node 使用启动环境中的 `TZ`、`LANG`、`LC_ALL`。
-- Foundation / CoreFoundation 的 `Locale.current`、`TimeZone.current`、`CFPreferencesCopyAppValue`、`CFLocaleCopyPreferredLanguages` 等读取由引擎覆盖。
+- Foundation / CoreFoundation 的 `Locale.current`、`TimeZone.current`、`CFPreferencesCopyAppValue`、`CFLocaleCopyPreferredLanguages` 等读取由引擎覆盖。`defaults read -g` 使用的批量、单键容器偏好接口也覆盖 `AppleLocale` 和 `AppleLanguages`。
+- 开启时区后，`/etc/localtime` 在目标进程内映射到系统已安装的对应 zoneinfo。`readlink`、常见 `realpath`、`open`、`stat` 和 `*at` 变体保持一致，Python 直接解析 TZif 文件、清除 `TZ` 后执行 `tzset()` 也不会回退到真实系统时区。`unsetenv("TZ")` 仍按 POSIX 语义生效；随后 `tzset()` 可以恢复目标 `TZ`，不能据此判断系统配置泄漏。
+- Swift Foundation 的 `URL.resolvingSymlinksInPath()` 在新版 macOS 中不经过 libc `realpath` 或 Objective-C 的同名接口，目前不承诺覆盖这一条特殊路径。
 - 时区使用 IANA 标识，例如 `America/New_York`；Locale 使用 `en_US`；语言使用有序 BCP 47 列表，例如 `en-US,zh-Hans-US`。
-- 已运行的进程必须重新启动；直接读取系统文件、其他守护进程或未注入 Helper 的结果不在覆盖范围内。
+- 已运行的进程必须重新启动；其他守护进程、直接系统调用、未注入 Helper，以及明确读取真实 `/var/db/timezone/zoneinfo/...` 路径的结果不在覆盖范围内。
 
 | 参数 | 环境变量 | 作用 |
 |---|---|---|
@@ -107,6 +109,10 @@ bash gui/setup-frida.sh         # 在 gui/.venv 中安装 frida
 | `gethostuuid` | 硬件 UUID |
 | `gethostname` | 主机名 |
 | `getattrlist(ATTR_VOL_UUID)` | 卷/分区 UUID |
+| `CFPreferencesCopyValue / CopyMultiple` 及对应容器变体 | `AppleLocale`、`AppleLanguages` 的单键与枚举读取；不写入用户偏好 |
+| `readlink / readlinkat / realpath` | `/etc/localtime` 的目标 zoneinfo 路径 |
+| `open / fopen / stat / fstatat / access` 及已覆盖变体 | `/etc/localtime` 的只读 TZif 内容与元数据；修改型打开返回 `EROFS`，不碰系统文件 |
+| `tzset()` | 清除 `TZ` 后仍使用虚拟 localtime，避免回退真实时区 |
 
 ### 覆盖的 IOKit key 一览
 

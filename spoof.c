@@ -49,6 +49,8 @@
 #include <errno.h>
 #include <stdarg.h>
 #include <fcntl.h>
+/* Modern macOS builds map fopen to fopen$DARWIN_EXTSN in stdio.h. Keep the
+ * header's declaration so the attach generator reuses exactly that ABI. */
 #include <sys/stat.h>
 /* attach 引擎会用 #define stat 重绑定符号，避免 struct stat 被宏破坏 */
 typedef struct stat spoof_stat_t;
@@ -72,6 +74,17 @@ extern CFPropertyListRef CFPreferencesCopyValue(CFStringRef key, CFStringRef app
 extern void CFPreferencesSetAppValue(CFStringRef key, CFPropertyListRef value, CFStringRef applicationID);
 extern CFTimeZoneRef CFTimeZoneCopySystem(void);
 extern CFTimeZoneRef CFTimeZoneCopyDefault(void);
+extern CFDictionaryRef CFPreferencesCopyMultiple(CFArrayRef keysToFetch, CFStringRef applicationID,
+    CFStringRef userName, CFStringRef hostName);
+extern CFArrayRef CFPreferencesCopyKeyList(CFStringRef applicationID,
+    CFStringRef userName, CFStringRef hostName);
+extern CFPropertyListRef CFPreferencesCopyAppValue(CFStringRef key, CFStringRef applicationID);
+extern CFDictionaryRef _CFPreferencesCopyMultipleWithContainer(CFArrayRef keysToFetch,
+    CFStringRef applicationID, CFStringRef userName, CFStringRef hostName, CFStringRef container)
+    __asm("__CFPreferencesCopyMultipleWithContainer");
+extern CFPropertyListRef _CFPreferencesCopyValueWithContainer(CFStringRef key,
+    CFStringRef applicationID, CFStringRef userName, CFStringRef hostName, CFStringRef container)
+    __asm("__CFPreferencesCopyValueWithContainer");
 extern CFArrayRef CFLocaleCopyPreferredLanguages(void);
 extern CFLocaleRef _CFLocaleCreateLikeCurrentWithBundleLocalizations(CFArrayRef localizations);
 
@@ -111,9 +124,14 @@ extern int open(const char *path, int flags, ...);
 extern int stat(const char *path, spoof_stat_t *buf);
 extern int lstat(const char *path, spoof_stat_t *buf);
 extern int access(const char *path, int mode);
+extern int faccessat(int dirfd, const char *path, int mode, int flags);
+extern int fstatat(int dirfd, const char *path, spoof_stat_t *buf, int flags);
 extern int openat(int dirfd, const char *path, int flags, ...);
-extern int open$NOCANCEL(const char *path, int flags, ...) __asm("_open$NOCANCEL");
-extern int openat$NOCANCEL(int dirfd, const char *path, int flags, ...) __asm("_openat$NOCANCEL");
+extern int open_nocancel(const char *path, int flags, ...) __asm("_open$NOCANCEL");
+extern int openat_nocancel(int dirfd, const char *path, int flags, ...) __asm("_openat$NOCANCEL");
+extern FILE *fopen_legacy(const char *path, const char *mode) __asm("_fopen");
+extern char *realpath(const char *path, char *resolved) __asm("_realpath$DARWIN_EXTSN");
+extern char *realpath_legacy(const char *path, char *resolved) __asm("_realpath");
 
 /* dyld 会把 __DATA,__interpose 段里的每一对 (替换实现, 被替换符号)
  * 用于重绑定所有其它 image 对该符号的引用。
@@ -472,11 +490,10 @@ static CFPropertyListRef localized_preference(CFStringRef key, CFStringRef app,
                                                CFStringRef user, CFStringRef host)
 {
     char name[64];
-    /* app/user/host 可合法为 NULL（由 CopyAppValue 转入）；交给 CFPreferences
-     * 统一解析 kCFPreferencesCurrentApplication 等常量，不能误当普通字符串。 */
-    if (!app) app = CFSTR("kCFPreferencesCurrentApplication");
-    if (!user) user = CFSTR("kCFPreferencesCurrentUser");
-    if (!host) host = CFSTR("kCFPreferencesAnyHost");
+    /* CopyAppValue 允许空参数；保留公共常量，避免 CFPreferences 崩溃。 */
+    if (!app) app = kCFPreferencesCurrentApplication;
+    if (!user) user = kCFPreferencesCurrentUser;
+    if (!host) host = kCFPreferencesAnyHost;
     if (!key || !CFStringGetCString(key, name, sizeof name, kCFStringEncodingUTF8))
         return CFPreferencesCopyValue(key, app, user, host);
     const char *locale = getenv("SPOOF_LOCALE");
@@ -496,24 +513,52 @@ static void my_CFPreferencesSetAppValue(CFStringRef key, CFPropertyListRef value
     if (key && CFStringGetCString(key, name, sizeof name, kCFStringEncodingUTF8)) {
         const char *locale = getenv("SPOOF_LOCALE");
         const char *languages = getenv("SPOOF_LANGUAGES");
-        if (locale && *locale && strcmp(name, "AppleLocale") == 0) {
-            CFTypeRef replacement = locale_string(locale);
-            if (replacement) {
-                CFPreferencesSetAppValue(key, replacement, app);
-                CFRelease(replacement);
-            }
-            return;
-        }
-        if (languages && *languages && strcmp(name, "AppleLanguages") == 0) {
-            CFArrayRef replacement = languages_array(languages);
-            if (replacement) {
-                CFPreferencesSetAppValue(key, replacement, app);
-                CFRelease(replacement);
-            }
+        if ((locale && *locale && strcmp(name, "AppleLocale") == 0) ||
+            (languages && *languages && strcmp(name, "AppleLanguages") == 0)) {
+            /* Localization is read-side only. Never persist the configured
+             * region into the app's or the user's real preference domain. */
             return;
         }
     }
     CFPreferencesSetAppValue(key, value, app);
+}
+
+static CFDictionaryRef localized_preferences_dictionary(CFDictionaryRef original)
+{
+    if (!original) return NULL;
+    const char *locale = getenv("SPOOF_LOCALE");
+    const char *languages = getenv("SPOOF_LANGUAGES");
+    if ((!locale || !*locale) && (!languages || !*languages)) return original;
+    CFMutableDictionaryRef result = original ? CFDictionaryCreateMutableCopy(NULL, 0, original) :
+        CFDictionaryCreateMutable(NULL, 0, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+    if (original) CFRelease(original);
+    if (!result) return NULL;
+    /* `defaults read -g` 和 Foundation 的批量偏好读取不会经过 CopyValue。 */
+    if (locale && *locale) {
+        CFTypeRef value = locale_string(locale);
+        if (value) { CFDictionarySetValue(result, CFSTR("AppleLocale"), value); CFRelease(value); }
+    }
+    if (languages && *languages) {
+        CFArrayRef value = languages_array(languages);
+        if (value) { CFDictionarySetValue(result, CFSTR("AppleLanguages"), value); CFRelease(value); }
+    }
+    return result;
+}
+
+static CFDictionaryRef my_CFPreferencesCopyMultiple(CFArrayRef keys, CFStringRef app,
+    CFStringRef user, CFStringRef host)
+{
+    spoof_init();
+    return localized_preferences_dictionary(CFPreferencesCopyMultiple(keys, app, user, host));
+}
+
+static CFDictionaryRef my__CFPreferencesCopyMultipleWithContainer(CFArrayRef keys,
+    CFStringRef app, CFStringRef user, CFStringRef host, CFStringRef container)
+{
+    spoof_init();
+    /* macOS 的 defaults 命令使用这个容器变体，不调用公开 CopyMultiple。 */
+    return localized_preferences_dictionary(
+        _CFPreferencesCopyMultipleWithContainer(keys, app, user, host, container));
 }
 
 static CFPropertyListRef my_CFPreferencesCopyAppValue(CFStringRef key, CFStringRef app)
@@ -527,6 +572,37 @@ static CFPropertyListRef my_CFPreferencesCopyValue(CFStringRef key, CFStringRef 
 {
     spoof_init();
     return localized_preference(key, app, user, host);
+}
+
+static CFPropertyListRef my__CFPreferencesCopyValueWithContainer(CFStringRef key,
+    CFStringRef app, CFStringRef user, CFStringRef host, CFStringRef container)
+{
+    spoof_init();
+    char name[64];
+    const char *locale = getenv("SPOOF_LOCALE");
+    const char *languages = getenv("SPOOF_LANGUAGES");
+    if (key && CFStringGetCString(key, name, sizeof name, kCFStringEncodingUTF8)) {
+        if (locale && *locale && strcmp(name, "AppleLocale") == 0) return locale_string(locale);
+        if (languages && *languages && strcmp(name, "AppleLanguages") == 0) return languages_array(languages);
+    }
+    return _CFPreferencesCopyValueWithContainer(key, app, user, host, container);
+}
+
+static CFArrayRef my_CFPreferencesCopyKeyList(CFStringRef app, CFStringRef user, CFStringRef host)
+{
+    spoof_init();
+    CFArrayRef original = CFPreferencesCopyKeyList(app, user, host);
+    CFMutableArrayRef result = original ? CFArrayCreateMutableCopy(NULL, 0, original) :
+        CFArrayCreateMutable(NULL, 0, &kCFTypeArrayCallBacks);
+    if (original) CFRelease(original);
+    if (!result) return NULL;
+    const char *locale = getenv("SPOOF_LOCALE");
+    const char *languages = getenv("SPOOF_LANGUAGES");
+    if (locale && *locale && !CFArrayContainsValue(result, CFRangeMake(0, CFArrayGetCount(result)), CFSTR("AppleLocale")))
+        CFArrayAppendValue(result, CFSTR("AppleLocale"));
+    if (languages && *languages && !CFArrayContainsValue(result, CFRangeMake(0, CFArrayGetCount(result)), CFSTR("AppleLanguages")))
+        CFArrayAppendValue(result, CFSTR("AppleLanguages"));
+    return result;
 }
 
 static CFTimeZoneRef spoof_timezone(void)
@@ -1458,6 +1534,123 @@ static int my_Apple80211CopyValue(void *ref, uint32_t key, uint32_t flags, void 
 static const char kMDMDir[] = "/var/db/ConfigurationProfiles";
 static const size_t kMDMDirLen = sizeof(kMDMDir) - 1;  /* without NUL */
 
+/* Only rewrite reads of the two well-known system timezone entry points.
+ * Writes, all other zoneinfo files and actual /etc/localtime remain untouched.
+ * Use the installed system zoneinfo database, not a bundled/frozen TZif copy. */
+static int timezone_is_localtime(int dirfd, const char *path)
+{
+    if (!path) return 0;
+    if (strcmp(path, "/etc/localtime") == 0 || strcmp(path, "/private/etc/localtime") == 0) return 1;
+    if (strcmp(path, "localtime") != 0 || dirfd == AT_FDCWD) return 0;
+    char directory[256];
+    if (fcntl(dirfd, F_GETPATH, directory) != 0) return 0;
+    return strcmp(directory, "/etc") == 0 || strcmp(directory, "/private/etc") == 0;
+}
+
+static const char *timezone_target(void)
+{
+    static _Thread_local char replacement[256];
+    if (!g_cfg.has_timezone || !g_cfg.timezone[0] || g_cfg.timezone[0] == '/') return NULL;
+    /* Single-segment IANA names such as UTC/CET are valid too. Reject path
+     * traversal by component, not by requiring the name to contain '/'. */
+    const char *component = g_cfg.timezone;
+    do {
+        size_t length = strcspn(component, "/");
+        if ((length == 1 && component[0] == '.') ||
+            (length == 2 && component[0] == '.' && component[1] == '.')) return NULL;
+        component += length;
+        if (*component == '/') component++;
+    } while (*component);
+    int n = snprintf(replacement, sizeof replacement, "/var/db/timezone/zoneinfo/%s", g_cfg.timezone);
+    if (n <= 0 || (size_t)n >= sizeof replacement || access(replacement, R_OK) != 0) return NULL;
+    return replacement;
+}
+
+static int spoof_timezone_read(int dirfd, const char **path)
+{
+    if (!path || !timezone_is_localtime(dirfd, *path) || !g_cfg.has_timezone) return 0;
+    const char *target = timezone_target();
+    if (!target) { errno = ENOENT; return -1; }
+    *path = target;
+    return 1;
+}
+
+static int timezone_write_flags(int flags)
+{
+    return flags & (O_WRONLY | O_RDWR | O_CREAT | O_TRUNC | O_APPEND);
+}
+
+/* Keep link metadata, including O_NOFOLLOW behavior; only its target changes. */
+static int spoof_localtime_lstat(int dirfd, const char *path, spoof_stat_t *buf, int result)
+{
+    if (result == 0 && timezone_is_localtime(dirfd, path) && g_cfg.has_timezone) {
+        const char *target = timezone_target();
+        if (target) buf->st_size = (off_t)strlen(target);
+    }
+    return result;
+}
+
+static ssize_t spoof_timezone_readlink(int dirfd, const char *path, char *buffer, size_t size)
+{
+    if (!timezone_is_localtime(dirfd, path) || !g_cfg.has_timezone) return -2;
+    const char *target = timezone_target();
+    if (!target) { errno = ENOENT; return -1; }
+    size_t length = strlen(target);
+    size_t count = length < size ? length : size;
+    if (count) memcpy(buffer, target, count);
+    return (ssize_t)count; /* POSIX truncation; no terminator required. */
+}
+
+static ssize_t my_readlink(const char *path, char *buffer, size_t size)
+{
+    spoof_init();
+    if (size > 0 && buffer) {
+        ssize_t replaced = spoof_timezone_readlink(AT_FDCWD, path, buffer, size);
+        if (replaced != -2) return replaced;
+    }
+    return readlink(path, buffer, size);
+}
+
+static ssize_t my_readlinkat(int dirfd, const char *path, char *buffer, size_t size)
+{
+    spoof_init();
+    if (size > 0 && buffer) {
+        ssize_t replaced = spoof_timezone_readlink(dirfd, path, buffer, size);
+        if (replaced != -2) return replaced;
+    }
+    return readlinkat(dirfd, path, buffer, size);
+}
+
+static char *my_realpath(const char *path, char *resolved)
+{
+    spoof_init();
+    const char *replacement = path;
+    int result = spoof_timezone_read(AT_FDCWD, &replacement);
+    if (result == 0) return realpath(path, resolved);
+    if (result < 0) return NULL;
+    return realpath(replacement, resolved);
+}
+
+static char *my_realpath_legacy(const char *path, char *resolved)
+{
+    spoof_init();
+    const char *replacement = path;
+    int result = spoof_timezone_read(AT_FDCWD, &replacement);
+    if (result == 0) return realpath_legacy(path, resolved);
+    if (result < 0) return NULL;
+    return realpath_legacy(replacement, resolved);
+}
+
+/* A removed TZ has the usual POSIX meaning for normal callers. Only tzset()
+ * restores this process's configured zone, so Python/Node cannot fall back to
+ * the real /etc/localtime merely by deleting their copy of the environment. */
+static void my_tzset(void)
+{
+    spoof_init();
+    if (g_cfg.has_timezone) setenv("TZ", g_cfg.timezone, 1);
+    tzset();
+}
+
 static int isMDMPath(const char *path)
 {
     /* Matches /var/db/ConfigurationProfiles itself, or any path under it.
@@ -1475,6 +1668,22 @@ static int isMDMPath(const char *path)
 static int my_open(const char *path, int flags, ...)
 {
     spoof_init();
+    const char *replacement = path;
+    int redirected = 0;
+    if (timezone_is_localtime(AT_FDCWD, path) && g_cfg.has_timezone) {
+        if (flags & O_NOFOLLOW) {
+            if (flags & O_CREAT) {
+                va_list ap; va_start(ap, flags);
+                mode_t mode = (mode_t)va_arg(ap, int);
+                va_end(ap);
+                return open(path, flags, mode);
+            }
+            return open(path, flags); /* ELOOP, not a regular file. */
+        }
+        if (timezone_write_flags(flags)) { errno = EROFS; return -1; }
+        redirected = spoof_timezone_read(AT_FDCWD, &replacement);
+        if (redirected < 0) return -1;
+    }
     if (g_cfg.spoof_mdm_empty && isMDMPath(path)) {
         errno = ENOENT;
         if (g_cfg.verbose) fprintf(stderr, "[spoof] open(%s) blocked (MDM)\n", path);
@@ -1485,20 +1694,22 @@ static int my_open(const char *path, int flags, ...)
         va_list ap; va_start(ap, flags);
         mode_t mode = (mode_t)va_arg(ap, int);
         va_end(ap);
-        return open(path, flags, mode);
+        return open(replacement, flags, mode);
     }
-    return open(path, flags);
+    return open(replacement, flags);
 }
 
 static int my_stat(const char *path, spoof_stat_t *buf)
 {
     spoof_init();
+    const char *replacement = path;
+    if (spoof_timezone_read(AT_FDCWD, &replacement) < 0) return -1;
     if (g_cfg.spoof_mdm_empty && isMDMPath(path)) {
         errno = ENOENT;
         if (g_cfg.verbose) fprintf(stderr, "[spoof] stat(%s) blocked (MDM)\n", path);
         return -1;
     }
-    return stat(path, buf);
+    return stat(replacement, buf);
 }
 
 static int my_lstat(const char *path, spoof_stat_t *buf)
@@ -1509,18 +1720,58 @@ static int my_lstat(const char *path, spoof_stat_t *buf)
         if (g_cfg.verbose) fprintf(stderr, "[spoof] lstat(%s) blocked (MDM)\n", path);
         return -1;
     }
-    return lstat(path, buf);
+    return spoof_localtime_lstat(AT_FDCWD, path, buf, lstat(path, buf));
 }
 
 static int my_access(const char *path, int mode)
 {
     spoof_init();
+    const char *replacement = path;
+    if ((mode & W_OK) == 0 && spoof_timezone_read(AT_FDCWD, &replacement) < 0) return -1;
     if (g_cfg.spoof_mdm_empty && isMDMPath(path)) {
         errno = ENOENT;
         if (g_cfg.verbose) fprintf(stderr, "[spoof] access(%s) blocked (MDM)\n", path);
         return -1;
     }
-    return access(path, mode);
+    return access(replacement, mode);
+}
+
+static int my_fstatat(int dirfd, const char *path, spoof_stat_t *buf, int flags)
+{
+    spoof_init();
+    const char *replacement = path;
+    if ((flags & AT_SYMLINK_NOFOLLOW) != 0)
+        return spoof_localtime_lstat(dirfd, path, buf, fstatat(dirfd, path, buf, flags));
+    if (spoof_timezone_read(dirfd, &replacement) < 0) return -1;
+    return fstatat(dirfd, replacement, buf, flags);
+}
+
+static int my_faccessat(int dirfd, const char *path, int mode, int flags)
+{
+    spoof_init();
+    const char *replacement = path;
+    if ((flags & AT_EACCESS) == 0 && (mode & W_OK) == 0 && spoof_timezone_read(dirfd, &replacement) < 0) return -1;
+    return faccessat(dirfd, replacement, mode, flags);
+}
+
+static FILE *my_fopen(const char *path, const char *mode)
+{
+    spoof_init();
+    const char *replacement = path;
+    if (timezone_is_localtime(AT_FDCWD, path) && g_cfg.has_timezone &&
+        (!mode || mode[0] != 'r' || strchr(mode, '+'))) { errno = EROFS; return NULL; }
+    if (mode && mode[0] == 'r' && !strchr(mode, '+') && spoof_timezone_read(AT_FDCWD, &replacement) < 0) return NULL;
+    return fopen(replacement, mode);
+}
+
+static FILE *my_fopen_legacy(const char *path, const char *mode)
+{
+    spoof_init();
+    const char *replacement = path;
+    if (timezone_is_localtime(AT_FDCWD, path) && g_cfg.has_timezone &&
+        (!mode || mode[0] != 'r' || strchr(mode, '+'))) { errno = EROFS; return NULL; }
+    if (mode && mode[0] == 'r' && !strchr(mode, '+') && spoof_timezone_read(AT_FDCWD, &replacement) < 0) return NULL;
+    return fopen_legacy(replacement, mode);
 }
 
 /* fopen / fread 内部走 open$NOCANCEL，必须拦截这两个 nocancel 变体，
@@ -1528,6 +1779,20 @@ static int my_access(const char *path, int mode)
 static int my_open_nocancel(const char *path, int flags, ...)
 {
     spoof_init();
+    const char *replacement = path;
+    if (timezone_is_localtime(AT_FDCWD, path) && g_cfg.has_timezone) {
+        if (flags & O_NOFOLLOW) {
+            if (flags & O_CREAT) {
+                va_list ap; va_start(ap, flags);
+                mode_t mode = (mode_t)va_arg(ap, int);
+                va_end(ap);
+                return open_nocancel(path, flags, mode);
+            }
+            return open_nocancel(path, flags);
+        }
+        if (timezone_write_flags(flags)) { errno = EROFS; return -1; }
+        if (spoof_timezone_read(AT_FDCWD, &replacement) < 0) return -1;
+    }
     if (g_cfg.spoof_mdm_empty && isMDMPath(path)) {
         errno = ENOENT;
         if (g_cfg.verbose) fprintf(stderr, "[spoof] open$NOCANCEL(%s) blocked (MDM)\n", path);
@@ -1537,14 +1802,28 @@ static int my_open_nocancel(const char *path, int flags, ...)
         va_list ap; va_start(ap, flags);
         mode_t mode = (mode_t)va_arg(ap, int);
         va_end(ap);
-        return open$NOCANCEL(path, flags, mode);
+        return open_nocancel(replacement, flags, mode);
     }
-    return open$NOCANCEL(path, flags);
+    return open_nocancel(replacement, flags);
 }
 
 static int my_openat(int dirfd, const char *path, int flags, ...)
 {
     spoof_init();
+    const char *replacement = path;
+    if (timezone_is_localtime(dirfd, path) && g_cfg.has_timezone) {
+        if (flags & O_NOFOLLOW) {
+            if (flags & O_CREAT) {
+                va_list ap; va_start(ap, flags);
+                mode_t mode = (mode_t)va_arg(ap, int);
+                va_end(ap);
+                return openat(dirfd, path, flags, mode);
+            }
+            return openat(dirfd, path, flags);
+        }
+        if (timezone_write_flags(flags)) { errno = EROFS; return -1; }
+        if (spoof_timezone_read(dirfd, &replacement) < 0) return -1;
+    }
     if (g_cfg.spoof_mdm_empty && isMDMPath(path)) {
         errno = ENOENT;
         if (g_cfg.verbose) fprintf(stderr, "[spoof] openat(%s) blocked (MDM)\n", path);
@@ -1554,14 +1833,28 @@ static int my_openat(int dirfd, const char *path, int flags, ...)
         va_list ap; va_start(ap, flags);
         mode_t mode = (mode_t)va_arg(ap, int);
         va_end(ap);
-        return openat(dirfd, path, flags, mode);
+        return openat(dirfd, replacement, flags, mode);
     }
-    return openat(dirfd, path, flags);
+    return openat(dirfd, replacement, flags);
 }
 
 static int my_openat_nocancel(int dirfd, const char *path, int flags, ...)
 {
     spoof_init();
+    const char *replacement = path;
+    if (timezone_is_localtime(dirfd, path) && g_cfg.has_timezone) {
+        if (flags & O_NOFOLLOW) {
+            if (flags & O_CREAT) {
+                va_list ap; va_start(ap, flags);
+                mode_t mode = (mode_t)va_arg(ap, int);
+                va_end(ap);
+                return openat_nocancel(dirfd, path, flags, mode);
+            }
+            return openat_nocancel(dirfd, path, flags);
+        }
+        if (timezone_write_flags(flags)) { errno = EROFS; return -1; }
+        if (spoof_timezone_read(dirfd, &replacement) < 0) return -1;
+    }
     if (g_cfg.spoof_mdm_empty && isMDMPath(path)) {
         errno = ENOENT;
         if (g_cfg.verbose) fprintf(stderr, "[spoof] openat$NOCANCEL(%s) blocked (MDM)\n", path);
@@ -1571,9 +1864,9 @@ static int my_openat_nocancel(int dirfd, const char *path, int flags, ...)
         va_list ap; va_start(ap, flags);
         mode_t mode = (mode_t)va_arg(ap, int);
         va_end(ap);
-        return openat$NOCANCEL(dirfd, path, flags, mode);
+        return openat_nocancel(dirfd, replacement, flags, mode);
     }
-    return openat$NOCANCEL(dirfd, path, flags);
+    return openat_nocancel(dirfd, replacement, flags);
 }
 
 DYLD_INTERPOSE(my_IORegistryEntryCreateCFProperty,  IORegistryEntryCreateCFProperty)
@@ -1601,6 +1894,10 @@ DYLD_INTERPOSE(my_Apple80211Get,                  Apple80211Get)
 DYLD_INTERPOSE(my_Apple80211CopyValue,            Apple80211CopyValue)
 DYLD_INTERPOSE(my_CFPreferencesCopyAppValue,      CFPreferencesCopyAppValue)
 DYLD_INTERPOSE(my_CFPreferencesCopyValue,         CFPreferencesCopyValue)
+DYLD_INTERPOSE(my__CFPreferencesCopyValueWithContainer, _CFPreferencesCopyValueWithContainer)
+DYLD_INTERPOSE(my_CFPreferencesCopyKeyList,       CFPreferencesCopyKeyList)
+DYLD_INTERPOSE(my_CFPreferencesCopyMultiple,      CFPreferencesCopyMultiple)
+DYLD_INTERPOSE(my__CFPreferencesCopyMultipleWithContainer, _CFPreferencesCopyMultipleWithContainer)
 DYLD_INTERPOSE(my_CFPreferencesSetAppValue,       CFPreferencesSetAppValue)
 DYLD_INTERPOSE(my_CFTimeZoneCopySystem,           CFTimeZoneCopySystem)
 DYLD_INTERPOSE(my_CFTimeZoneCopyDefault,          CFTimeZoneCopyDefault)
@@ -1610,6 +1907,15 @@ DYLD_INTERPOSE(my_open,               open)
 DYLD_INTERPOSE(my_stat,               stat)
 DYLD_INTERPOSE(my_lstat,             lstat)
 DYLD_INTERPOSE(my_access,           access)
-DYLD_INTERPOSE(my_open_nocancel,     open$NOCANCEL)
+DYLD_INTERPOSE(my_open_nocancel,     open_nocancel)
 DYLD_INTERPOSE(my_openat,            openat)
-DYLD_INTERPOSE(my_openat_nocancel,   openat$NOCANCEL)
+DYLD_INTERPOSE(my_openat_nocancel,   openat_nocancel)
+DYLD_INTERPOSE(my_fopen,             fopen)
+DYLD_INTERPOSE(my_fopen_legacy,      fopen_legacy)
+DYLD_INTERPOSE(my_readlink,          readlink)
+DYLD_INTERPOSE(my_readlinkat,        readlinkat)
+DYLD_INTERPOSE(my_realpath,          realpath)
+DYLD_INTERPOSE(my_realpath_legacy,   realpath_legacy)
+DYLD_INTERPOSE(my_fstatat,           fstatat)
+DYLD_INTERPOSE(my_faccessat,         faccessat)
+DYLD_INTERPOSE(my_tzset,             tzset)

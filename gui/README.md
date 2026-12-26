@@ -18,6 +18,8 @@
 5. 「保存配置」只保存设置。「保存并启动」才会启动目标。编辑配置不会自动更新运行中的进程。
 6. 「验证配置」使用内置探针验证当前启用字段的实际读取结果，不会启动用户选择的程序。
 
+时区覆盖不仅设置 `TZ`，还会把目标进程读取的 `/etc/localtime` 定向到所选 IANA 时区对应的系统 zoneinfo。因此 `readlink /etc/localtime`、Python 直接读取该文件，以及清除 `TZ` 后调用 `tzset()` 都得到所选时区。语言和地区也覆盖 `defaults read -g` 的单键与导出读取，但不会改写系统偏好文件。当前版本不覆盖新版 Swift Foundation 的 `URL.resolvingSymlinksInPath()` 特殊路径。
+
 「已有进程」使用 Frida。选择进程或输入 PID 后点击「核对 PID」，再点击「保存并连接」。每次重新打开应用后需要重新核对 PID。断开连接恢复原读取函数，不终止目标进程；目标退出时连接自动结束。
 
 「停止本次进程」只向本次启动的目标发送终止信号，不结束同名的其他进程，也不保证其子进程一起退出。退出界面不会主动结束已启动的程序；已有进程的附加连接会断开。
@@ -125,6 +127,18 @@ cat "$TEST_DIR/result.json"
 **总开关关闭后仍有进程被 hook**：总开关只影响后续启动。已运行的进程（含常驻会话）不会被撤销，需退出重开。
 
 **升级后终端命令仍用旧逻辑**：终端命令运行的是 `~/Library/Application Support/dolos/Terminal/` 里独立拷贝的 `dolos-run`，不随 `build.sh` 自动刷新。重新构建后需在「终端自动应用」页重新点「保存配置并启用」，或执行 `dolos-run --install <命令名> <程序路径>`。
+
+**设置了东京时区、日语，Codex 仍报告新加坡或中文**：旧版只改 `TZ`、`LANG` 和 Foundation 读取，`/etc/localtime` 与 `defaults read -g` 的容器接口仍会返回真机值。先执行 `bash gui/build.sh` 刷新引擎，然后完全退出并重新启动 Codex。可以运行下面这组命令验证，预期分别为东京路径、`JST` 和 `ja_JP`；Python 清除 `TZ` 后输出 `None` 或重新得到 `Asia/Tokyo` 都可能，关键是 `time.tzname` 应为 `('JST', 'JST')`。
+
+~~~bash
+"$HOME/Library/Application Support/dolos/Terminal/dolos-run" -- /bin/zsh -f -c '
+readlink /etc/localtime
+python3 -c '"'"'import os,time; os.environ.pop("TZ",None); time.tzset(); print(time.tzname, os.getenv("TZ"))'"'"'
+defaults read -g AppleLocale
+defaults read -g AppleLanguages'
+~~~
+
+这些检查只影响当前启动的 Codex 及其成功继承注入环境的子进程，不修改系统时间、时区、语言或偏好。Linux 虚拟机、独立守护进程和已经运行的旧 Codex 会话不在这条链路中。
 
 ## 多网卡与 ifconfig
 

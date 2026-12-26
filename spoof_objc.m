@@ -15,6 +15,7 @@
 #import <dlfcn.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 static int env_on(const char *k) {
     const char *v = getenv(k);
@@ -163,25 +164,40 @@ static id spoof_ns_time_zone_default(id self, SEL _cmd) {
     return orig_ns_time_zone_default ? orig_ns_time_zone_default(self, _cmd) : nil;
 }
 
+/* Foundation 的 ObjC 路径接口不经过 C realpath 拦截。
+ * Swift Foundation 的 URL struct 直接实现符号链接解析，不走此 ObjC 接口。 */
+static id (*orig_url_resolving_symlinks)(id, SEL);
+static id spoof_url_resolving_symlinks(id self, SEL _cmd) {
+    if (getenv("SPOOF_TIMEZONE") && [self isKindOfClass:[NSURL class]] &&
+        ([[self path] isEqualToString:@"/etc/localtime"] ||
+         [[self path] isEqualToString:@"/private/etc/localtime"])) {
+        const char *zone = getenv("SPOOF_TIMEZONE");
+        NSString *path = [NSString stringWithFormat:@"/var/db/timezone/zoneinfo/%s", zone];
+        if ([[NSFileManager defaultManager] fileExistsAtPath:path])
+            return [NSURL fileURLWithPath:path];
+    }
+    return orig_url_resolving_symlinks ? orig_url_resolving_symlinks(self, _cmd) : self;
+}
+
+static id (*orig_string_resolving_symlinks)(id, SEL);
+static id spoof_string_resolving_symlinks(id self, SEL _cmd) {
+    if (getenv("SPOOF_TIMEZONE") &&
+        ([self isEqualToString:@"/etc/localtime"] || [self isEqualToString:@"/private/etc/localtime"])) {
+        return [NSString stringWithFormat:@"/var/db/timezone/zoneinfo/%s", getenv("SPOOF_TIMEZONE")];
+    }
+    return orig_string_resolving_symlinks ? orig_string_resolving_symlinks(self, _cmd) : self;
+}
+
+static void install_timezone_paths(void) {
+    if (!getenv("SPOOF_TIMEZONE")) return;
+    swizzle(NSClassFromString(@"NSURL"), @selector(URLByResolvingSymlinksInPath),
+        (IMP)spoof_url_resolving_symlinks, (void **)&orig_url_resolving_symlinks);
+    swizzle(NSClassFromString(@"NSString"), @selector(stringByResolvingSymlinksInPath),
+        (IMP)spoof_string_resolving_symlinks, (void **)&orig_string_resolving_symlinks);
+}
+
 static void install_localization(void) {
-    /* 在 Swift Locale 首次缓存之前覆盖当前应用域的内存偏好。
-     * 不写 defaults 文件，不改系统级设置。 */
-    const char *locale = getenv("SPOOF_LOCALE");
-    const char *languages = getenv("SPOOF_LANGUAGES");
-    if (locale && *locale) {
-        CFStringRef identifier = CFStringCreateWithCString(kCFAllocatorDefault, locale, kCFStringEncodingUTF8);
-        if (identifier) {
-        CFPreferencesSetAppValue(CFSTR("AppleLocale"), identifier, kCFPreferencesCurrentApplication);
-            CFRelease(identifier);
-        }
-    }
-    if (languages && *languages) {
-        CFStringRef joined = CFStringCreateWithCString(kCFAllocatorDefault, languages, kCFStringEncodingUTF8);
-        CFArrayRef items = joined ? CFStringCreateArrayBySeparatingStrings(kCFAllocatorDefault, joined, CFSTR(",")) : NULL;
-        if (items) CFPreferencesSetAppValue(CFSTR("AppleLanguages"), items, kCFPreferencesCurrentApplication);
-        if (items) CFRelease(items);
-        if (joined) CFRelease(joined);
-    }
+    /* 不写 defaults 文件，不改系统级设置。读取由 spoof.c 覆盖。 */
     if (getenv("SPOOF_LOCALE")) {
         Class locale = NSClassFromString(@"NSLocale");
         Method current = class_getClassMethod(locale, @selector(currentLocale));
@@ -336,6 +352,7 @@ static void install_mdm(void) {
 
 __attribute__((constructor)) static void spoof_objc_init(void) {
     install_corewlan();
+    install_timezone_paths();
     install_localization();
     install_mdm();
 }
