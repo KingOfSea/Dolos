@@ -5,7 +5,14 @@ final class StudioDelegate: NSObject, NSApplicationDelegate {
     var controller: StudioController?
     private var window: NSWindow?
     func applicationDidFinishLaunching(_ notification: Notification) {
-        let model = StudioController()
+        let model: StudioController
+        if let flag = CommandLine.arguments.firstIndex(of: "--smoke-test"), flag + 1 < CommandLine.arguments.count {
+            let root = URL(fileURLWithPath: CommandLine.arguments[flag + 1], isDirectory: true)
+            let terminal = TerminalIntegration(root: root.appendingPathComponent("Terminal"), rc: root.appendingPathComponent(".zshrc"))
+            model = StudioController(configURL: root.appendingPathComponent("config.json"), terminalIntegration: terminal)
+        } else {
+            model = StudioController()
+        }
         controller = model
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1080, height: 780),
                               styleMask: [.titled, .closable, .miniaturizable, .resizable],
@@ -167,7 +174,7 @@ struct StudioView: View {
                 Toggle("总开关", isOn: $store.config.enabled)
                     .toggleStyle(.switch)
                     .controlSize(.small)
-                    .help("关闭后所有 hook 失效，目标程序直接运行原程序。")
+                    .help("关闭并保存后，新启动的程序直接运行。已运行的进程不会改变。")
                 if !store.config.enabled {
                     Text("⚠️ 已关闭").font(.caption).foregroundStyle(.red)
                 }
@@ -352,7 +359,13 @@ struct StudioView: View {
                     }
                 }
                 group {
-                    caption("已启用的命令")
+                    HStack {
+                        caption("已启用的命令")
+                        Spacer()
+                        Button("刷新终端组件") { store.refreshInstalledCommands() }
+                            .disabled(store.terminalBindings.isEmpty)
+                            .help("用当前版本更新已注册命令的函数和运行文件，不改动 .zshrc。")
+                    }
                     if store.terminalBindings.isEmpty {
                         Text("尚未启用。填写上方命令与实际路径后，点击启用。").foregroundStyle(.secondary)
                     }
@@ -368,7 +381,7 @@ struct StudioView: View {
                         }
                     }
                 }
-                Text("启用后新开终端，在项目目录中照常输入命令。已有终端需执行上方复制的生效命令。所有启用字段及详细日志开关随保存配置读取；全部字段关闭时直接运行原程序。")
+                Text("启用后新开终端，在项目目录中照常输入命令。已有终端需执行上方复制的生效命令。所有启用字段及详细日志开关随保存配置读取；总开关关闭或没有启用项时直接运行原程序。")
                     .font(.callout).foregroundStyle(.secondary)
                 Text("只管理 zsh 中注册的命令。Finder 双击、绝对路径调用和其他 shell 不会自动经过此入口。运行中的进程不会随配置保存立即改变。")
                     .font(.caption).foregroundStyle(.secondary)
@@ -379,8 +392,8 @@ struct StudioView: View {
         HStack(spacing: 0) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
-                    heading("进程与启动", "管理多个程序，独立注入启动。")
-                    retainBanner("列表中的启动会自动注入", "每个程序独立保存路径、参数和工作目录；不修改本机其他进程。")
+                    heading("进程与启动", "管理多个程序，单独或批量启动。")
+                    retainBanner(store.config.usesEngine ? "新启动的程序使用保存的设置" : "新启动的程序将直接运行", "每个程序独立保存路径、参数和工作目录；不修改本机其他进程。")
                     Picker("目标进程", selection: $store.config.target.mode) {
                         Text("启动新进程").tag(TargetMode.launch)
                         Text("已有进程").tag(TargetMode.attach)
@@ -390,7 +403,6 @@ struct StudioView: View {
                             HStack {
                                 Text("程序列表（\(store.config.programs.count)）").fontWeight(.semibold)
                                 Spacer()
-                                Button("添加") { store.addProgram() }
                                 Button("选择程序…") { store.selectProgram() }.accessibilityIdentifier("choose-program")
                                 Button("启动已启用项") { store.startAutoPrograms() }
                                     .disabled(store.config.programs.filter(\.autoStart).isEmpty)
@@ -402,11 +414,11 @@ struct StudioView: View {
                                     VStack(alignment: .leading, spacing: 10) {
                                         HStack {
                                             TextField("显示名称", text: $program.name)
-                                            Toggle("自动注入启动", isOn: $program.autoStart).toggleStyle(.checkbox)
+                                            Toggle("批量启动", isOn: $program.autoStart).toggleStyle(.checkbox).disabled(program.program.isEmpty)
                                             if store.isProgramRunning(program.id) {
                                                 Button("停止", role: .destructive) { store.stopProgram(program.id) }
                                             } else {
-                                                Button("注入启动") { store.startProgram(program.id) }
+                                                Button("启动") { store.startProgram(program.id) }.disabled(program.program.isEmpty)
                                                     .buttonStyle(.borderedProminent)
                                             }
                                             Button("移除", role: .destructive) { store.removeProgram(program.id) }
@@ -415,7 +427,11 @@ struct StudioView: View {
                                             Text(program.program.isEmpty ? "尚未选择程序" : program.program)
                                                 .font(.caption).textSelection(.enabled).lineLimit(2)
                                             Spacer()
-                                            if store.isProgramRunning(program.id) { Text("运行中").foregroundStyle(.green) }
+                                            if store.runLogs.contains(where: { $0.id == program.id }) {
+                                                Button("日志") { store.showLog(program.id) }
+                                            }
+                                            Button("更换程序…") { store.selectProgram(replacing: program.id) }
+                                                .disabled(store.isProgramRunning(program.id))
                                         }
                                         TextField("启动参数，每行一项", text: $program.arguments, axis: .vertical)
                                             .lineLimit(2...4)
@@ -429,7 +445,7 @@ struct StudioView: View {
                                     .onTapGesture { store.selectedProgramID = program.id }
                                 }
                             }
-                            Text("勾选「自动注入启动」后，点击「启动已启用项」会逐个自动注入。每个「注入启动」按钮只启动对应程序。")
+                            Text("「启动已启用项」会启动勾选了「批量启动」且尚未运行的程序。移除列表项不会结束进程。")
                                 .font(.caption).foregroundStyle(.secondary)
                         }
                     } else {
@@ -467,7 +483,7 @@ struct StudioView: View {
                     Text(store.config.target.mode == .launch ? "启动新进程" : "连接已有进程").font(.title3).fontWeight(.semibold)
                     if store.config.target.mode == .launch {
                         detail("已配置程序", "\(store.config.programs.count) 个")
-                        detail("自动启动", "\(store.config.programs.filter(\.autoStart).count) 个")
+                        detail("批量启动", "\(store.config.programs.filter(\.autoStart).count) 个")
                         detail("正在运行", "\(store.config.programs.filter { store.isProgramRunning($0.id) }.count) 个")
                         if let selected = store.config.programs.first(where: { $0.id == store.selectedProgramID }) {
                             detail("当前程序", selected.displayName)
@@ -481,7 +497,7 @@ struct StudioView: View {
                     detail("设备标识", "使用设备标识页中启用的 \(store.config.fields.filter(\.enabled).count) 个字段，不自动重新生成。")
                     detail("详细日志", store.config.target.verbose ? "开启" : "关闭")
                     Divider()
-                    Text("程序列表会随配置保存。启动按钮自动应用当前设备标识、地区、时区和语言设置。").font(.caption).foregroundStyle(.secondary)
+                    Text("程序列表会随配置保存。总开关关闭时直接运行原程序。").font(.caption).foregroundStyle(.secondary)
                     Text("受系统保护的程序可能拒绝注入；本应用不会修改程序签名或系统安全设置。").font(.caption).foregroundStyle(.secondary)
                 }.frame(maxWidth: .infinity, alignment: .leading).padding(22)
             }.frame(width: 280).background(panelColor)
@@ -491,20 +507,27 @@ struct StudioView: View {
         VStack(alignment: .leading, spacing: 16) {
             HStack {
                 heading("运行日志", store.status)
+                if !store.runLogs.isEmpty {
+                    Picker("会话", selection: $store.selectedLogID) {
+                        ForEach(store.runLogs) { item in
+                            Text(item.title).tag(Optional(item.id))
+                        }
+                    }.frame(maxWidth: 240)
+                }
                 Spacer()
-                if store.running {
-                    Button(store.runningMode == .attach ? "断开连接" : "停止本次进程", role: .destructive) { store.stop() }
+                if let mode = store.selectedMode {
+                    Button(mode == .attach ? "断开连接" : "停止本次进程", role: .destructive) { store.stop() }
                 }
                 Button("在 Finder 中显示") {
                     if let url = store.activeLogURL { NSWorkspace.shared.activateFileViewerSelecting([url]) }
                 }.disabled(store.activeLogURL == nil)
             }
             ScrollView([.vertical, .horizontal]) {
-                Text(store.logs.isEmpty ? "运行目标程序或点击「验证配置」后，日志会显示在这里。" : store.logs)
+                Text(store.logs.isEmpty ? "运行目标程序或点击「验证设备标识」后，日志会显示在这里。" : store.logs)
                     .font(.system(size: 12, design: .monospaced)).textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .topLeading).padding(16)
             }.background(panelColor, in: RoundedRectangle(cornerRadius: 9))
-            Text("验证配置使用内置探针读取各个标识来源；普通程序退出码为 0 不代表注入一定生效。")
+            Text("内置探针只验证设备标识。程序退出码为 0 表示正常退出。")
                 .font(.caption).foregroundStyle(.secondary)
         }.padding(24)
     }
@@ -578,16 +601,19 @@ struct StudioView: View {
                 Spacer(minLength: 8)
                 Button("撤销修改") { store.revert() }.disabled(!store.dirty)
                 Button("保存配置") { store.save() }.disabled(!store.dirty || store.loadFailure != nil)
-                Button("验证配置") { store.run(probe: true) }.disabled(store.running || store.loadFailure != nil)
+                Button("验证设备标识") { store.run(probe: true) }
+                    .disabled(store.running || store.loadFailure != nil || !store.config.canVerify)
+                    .help("仅验证已启用的设备标识。区域和系统设置不在验证范围内。")
                     .accessibilityIdentifier("verify-config")
                 if store.page != "terminal" && store.page != "region" && store.page != "security" {
-                    if store.page == "process" && store.config.target.mode == .launch {
-                        Button("保存并启动已启用项") { store.startAutoPrograms() }
-                            .buttonStyle(.borderedProminent).disabled(store.running || store.loadFailure != nil || store.config.programs.filter(\.autoStart).isEmpty)
-                    } else {
-                        Button(store.config.target.mode == .launch ? "保存并启动" : "保存并连接") { store.run() }
-                            .buttonStyle(.borderedProminent).disabled(store.running || store.loadFailure != nil)
+                    if store.config.target.mode == .launch {
+                        Button("保存并启动已启用项") { store.run() }
+                            .buttonStyle(.borderedProminent)
+                            .disabled(store.loadFailure != nil || !store.config.programs.contains { $0.autoStart && !$0.program.isEmpty })
                             .accessibilityIdentifier("run-target")
+                    } else {
+                        Button("保存并连接") { store.run() }
+                            .buttonStyle(.borderedProminent).disabled(store.running || store.loadFailure != nil || !store.config.canVerify)
                     }
                 }
             }
@@ -647,10 +673,12 @@ struct RuleInspector: View {
                     }
                     caption("固定字节前缀")
                     TextField("02 或 02:AA", text: $draft.prefix).textFieldStyle(.roundedBorder)
-                    Text("1–5 组字节，以冒号分隔。\n总共 6 组十六进制字节。\n地址类型：本地管理、单播。").font(.caption).foregroundStyle(.secondary)
+                    Text(field.id == "wifi-mac" || field.id == "bt-mac" ? "使用全局单播前缀，例如 60:3E:5F。" : "1–5 组字节，以冒号分隔。地址类型为本地管理、单播。").font(.caption).foregroundStyle(.secondary)
                 } else if field.kind == .uuid {
-                    detail("格式", "UUID v4 · 大写十六进制")
-                    Text("36 个字符，包含 4 个连字符。\n版本位固定为 4；变体位为 8 / 9 / A / B。").font(.caption).foregroundStyle(.secondary)
+                    detail("格式", field.summary)
+                    Text("36 个字符，包含 4 个连字符。变体位为 8、9、A 或 B。").font(.caption).foregroundStyle(.secondary)
+                } else if field.kind == .ecid {
+                    detail("格式", field.summary)
                 } else {
                     detail("格式", "Mac数字,数字")
                     Text("每个数字范围为 1–99。仅模拟格式，不保证对应已发布机型。").font(.caption).foregroundStyle(.secondary)

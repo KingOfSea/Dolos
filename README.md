@@ -17,7 +17,7 @@
 
 ## 快速开始
 
-图形界面：双击「dist/Dolos.app」。支持规则生成、配置持久化、系统程序选择器、新进程启动与已有进程附加。「终端自动应用」可注册 claude、codex 等 zsh 命令：以后照常在终端输入命令，自动使用保存的标识，GUI 无需保持运行。顶部导航栏有**总开关**（关闭后所有 hook 失效）和**外观切换**（日间/夜间/跟随系统）。构建和使用方式见 [GUI 说明](gui/README.md)。
+图形界面：双击「dist/Dolos.app」。支持规则生成、配置持久化、系统程序选择器、新进程启动与已有进程附加。「终端自动应用」可注册 claude、codex 等 zsh 命令：以后照常在终端输入命令，自动使用保存的标识，GUI 无需保持运行。顶部导航栏有**总开关**（关闭并保存后新启动的程序直接运行）和**外观切换**（日间/夜间/跟随系统）。构建和使用方式见 [GUI 说明](gui/README.md)。
 
 ```bash
 make          # 构建 dylib + 启动器 + 探针
@@ -57,7 +57,13 @@ export DYLD_INSERT_LIBRARIES=$PWD/libspoof.dylib
 bash gui/build.sh               # 构建引擎 + GUI，输出到 dist/Dolos.app
 ```
 
-构建结束会自动刷新已注册终端命令使用的 `dolos-run`、`spoofwrap` 和 `libspoof.dylib`，无需再次逐条注册命令。不会新增命令或修改 shell 配置；若尚未注册任何命令，则只完成构建。请使用本次构建出的 `dist/Dolos.app`，已运行的目标程序需重启后才能使用新引擎。
+构建仅更新项目里的 `dist/Dolos.app`。如果已注册终端命令，打开新版本的「终端自动应用」，点击「刷新终端组件」，然后新开终端。也可在仓库根目录执行以下命令更新已注册的函数和运行文件。刷新会保留原有绑定和 `.zshrc`。
+
+~~~bash
+"dist/Dolos.app/Contents/Resources/Engine/dolos-run" --refresh-engine
+~~~
+
+旧终端窗口保留已加载的旧函数。新版函数不会结束其他会话或删除 shell 快照。
 
 可选安装 Frida（附加模式）：
 
@@ -162,21 +168,7 @@ GUI 顶部导航栏有「总开关」Toggle。关闭后所有 `SPOOF_*` 环境�
    ```
    或新开终端。
 
-2. **claude**：Claude Code 在启动子 shell 时会加载 `~/.claude/shell-snapshots/*.sh`（shell 状态快照），这份快照不会随 `.zshrc` 自动更新。如果快照里缓存了旧的 `claude` 函数定义，即使 `.zshrc` 和 `commands.zsh` 都是对的，子进程读到的仍是旧值。**解决**：
-   ```bash
-   rm -f ~/.claude/shell-snapshots/*.sh
-   ```
-   然后退出 claude 重新打开，Claude Code 会自动生成新快照。
-   **终端注册的 claude 命令已经内置了快照清理**：每次输入 `claude` 时会自动删除旧快照，下次启动即可用最新 shell 状态。
-
-3. **codex**：codex 有常驻后台进程（`codex`、`codex-code-mode-host`），这些进程在启动时未经过 dolos-run 注入链路，读到的硬件标识是真机值。即使是新终端里输入 `codex`，如果旧常驻进程还在，可能会被 `codex resume` 恢复。**解决**：退出所有 codex 会话，然后切到终端输入 `codex` 即可——**终端注册的 codex 命令已经内置了进程清理**（`pkill -x codex`），每次输入 `codex` 时会先结束所有旧 codex 进程再启动新进程。
-
-4. 验证链路是否正常：
-   ```bash
-   codex exec --skip-git-repo-check --config 'approval_policy="never"' \
-     "Run exactly: system_profiler SPHardwareDataType | grep -i serial. Return only the raw output."
-   ```
-   应显示配置中的伪值而非真机值。
+2. 更新应用后，在「终端自动应用」点击「刷新终端组件」并新开终端。正在运行的会话会保留启动时的设置，请先保存工作再自行退出。
 
 ### codex/Claude Code 的 MCP/Code Mode 子进程
 
@@ -191,7 +183,7 @@ codex 或 Claude Code 的 `code-mode-host` 是常驻 gRPC 进程，由 IDE/插�
 
 ### 保存时校验报错
 
-- **「当前值不符合长度、前后缀或字符集规则」**：通常是字符集变更导致（如序列号去掉了 O/I）。打开 GUI 时会自动迁移不符合规则的字段值。也可以手动点击「生成」按钮重新生成。
+- **「当前值不符合长度、前后缀或字符集规则」**：通常是字符集变更导致（如序列号去掉了 O/I）。应用保留原值。按提示修改规则、手动编辑值或点击「生成」，确认后保存。
 - **「MAC 前缀应为 1–5 组十六进制字节」**：检查 MAC 种子或单网卡字段的前缀格式是否正确，如 `02` 或 `02:AA`。
 - **「配置文件版本或字段结构不正确」**：说明 config.json 结构损坏。可删除 `~/Library/Application Support/dolos/config.json` 后重新打开 GUI，会自动生成新配置。
 

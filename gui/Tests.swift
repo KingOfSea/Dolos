@@ -149,6 +149,10 @@ struct StudioTests {
         localized.region.timezoneEnabled = true
         localized.region.localeEnabled = true
         localized.region.languagesEnabled = true
+        if CommandLine.arguments.count > 2 {
+            let fixture = ConfigurationStore(url: URL(fileURLWithPath: CommandLine.arguments[2]))
+            try fixture.save(localized)
+        }
         let localizedEnvironment = localized.environment
         try check(localizedEnvironment["TZ"] == "America/New_York", "region timezone reaches POSIX child environment")
         try check(localizedEnvironment["LANG"] == "en_US.UTF-8" && localizedEnvironment["LC_ALL"] == "en_US.UTF-8", "region locale reaches POSIX child environment")

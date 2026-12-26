@@ -16,27 +16,37 @@ final class StudioController: ObservableObject {
     @Published var selected: Set<String> = ["serial"]
     @Published var message = ""
     @Published var error: String?
-    @Published var running = false
-    @Published var runningMode: TargetMode = .launch
-    @Published var status = "尚未运行"
-    @Published var logs = ""
+    struct RunLog: Identifiable {
+        let id: UUID
+        let title: String
+        let url: URL
+        var status: String
+        var connecting: Bool
+    }
+    @Published private(set) var runLogs: [RunLog] = []
+    @Published var selectedLogID: UUID? {
+        didSet { refreshLog() }
+    }
+    @Published private(set) var logs = ""
+    private let utilityID = UUID() // Verification or an existing-process connection
+    private var activeLog: RunLog? { runLogs.first { $0.id == selectedLogID } }
+    var activeLogURL: URL? { activeLog?.url }
+    var status: String { activeLog?.status ?? "尚未运行" }
+    var running: Bool { sessions[utilityID] != nil }
+    var selectedMode: TargetMode? { selectedLogID.flatMap { sessions[$0]?.mode } }
     @Published var processes: [ProcessChoice] = []
     @Published var showProcesses = false
     @Published var terminalName = "claude"
     @Published var terminalProgram = "/opt/homebrew/bin/claude"
     @Published var terminalBindings: [TerminalBinding] = []
-    let terminalIntegration = TerminalIntegration.standard
+    let terminalIntegration: TerminalIntegration
     @Published var loadFailure: String?
     @Published var verifiedPID = ""
     private var verifiedIdentity = ""
-    private var session: EngineSession?
     private var timer: Timer?
-    private var verification: AppConfiguration?
-    private var runningTargetPID = ""
     let engine: EnginePaths
-    @Published var selectedRegion = "US"
     @Published var selectedProgramID: UUID?
-    private var sessions: [UUID: EngineSession] = [:]
+    @Published private var sessions: [UUID: EngineSession] = [:]
     let store: ConfigurationStore
     /* ---- 配置历史 ---- */
     @Published var history: [ConfigurationStore.HistoryItem] = []
@@ -44,26 +54,19 @@ final class StudioController: ObservableObject {
     @Published var selectedHistory: Set<String> = []
     static let historyPageSize = 10
 
-    init(engine: EnginePaths = .bundled) {
+    init(engine: EnginePaths = .bundled, configURL: URL? = nil, terminalIntegration: TerminalIntegration = .standard) {
         self.engine = engine
+        self.terminalIntegration = terminalIntegration
         let override = ProcessInfo.processInfo.environment["DOLOS_CONFIG"]
-        store = ConfigurationStore(url: override.map { URL(fileURLWithPath: $0) } ?? ConfigurationStore.standardURL)
+        store = ConfigurationStore(url: configURL ?? override.map { URL(fileURLWithPath: $0) } ?? ConfigurationStore.standardURL)
         // Defaults are generated only when no configuration exists; load errors never overwrite disk.
         var initial: AppConfiguration
         var failure: String?
         var firstRun = false
         do {
-            if var existing = try store.load() {
-                /* 迁移：重新生成不再符合当前字符集规则的字段值 */
-                var migrated = false
-                for index in existing.fields.indices where existing.fields[index].enabled && existing.fields[index].valueError != nil {
-                    try? existing.fields[index].generate()
-                    migrated = true
-                }
-                if migrated { try store.save(existing) }
+            if let existing = try store.load() {
                 initial = existing
-            }
-            else {
+            } else {
                 initial = try AppConfiguration.initial(probe: engine.probe.path, python: engine.defaultPython)
                 try store.save(initial)
                 firstRun = true
@@ -83,16 +86,11 @@ final class StudioController: ObservableObject {
         }
         config = initial
         saved = initial
-        selectedRegion = initial.region.presetID
         selectedProgramID = initial.programs.first?.id
-        /* 初始化同步 SecurityConfig，使得 RegionPreset 的信道设定生效 */
-        if initial.region.enabled, let preset = RegionPreset.all.first(where: { $0.id == selectedRegion }) {
-            config.security.wifiCountry = preset.id
-            config.security.wifi5GHzExt = preset.wifi5GHzExt
-            config.security.wifi6GHz = preset.wifi6GHz
-        }
         loadFailure = failure
         message = firstRun ? "首次启动：已生成并保存初始值。以后启动不会重新生成。" : "已载入上次保存的配置。"
+        if failure != nil { message = "配置读取失败，保存已禁用。" }
+        else if let problem = initial.configurationError { message = "已保留原配置，请检查：" + problem }
         refreshRealValues()
         refreshHistory()
     }
@@ -112,16 +110,15 @@ final class StudioController: ObservableObject {
     }
     /* 切换到指定历史配置（当前配置会自动被保存为历史） */
     func applyHistory(_ item: ConfigurationStore.HistoryItem) {
+        guard loadFailure == nil else { error = loadFailure; return }
         do {
-            var snapshot = config; snapshot.savedAt = Date()
-            try store.saveHistory(snapshot)   // 保存当前配置，避免切换后丢失
             let loaded = try store.loadHistory(item.name)
-            config = loaded
-            saved = loaded
-            selectedRegion = loaded.region.presetID
+            var snapshot = config
+            snapshot.savedAt = Date()
+            try persist(loaded, snapshot: snapshot)
+            resetSelection()
             refreshRealValues()
-            refreshHistory()
-            message = "已切换到历史配置 \(item.displayName)。"
+            message = "已切换并保存历史配置 \(item.displayName)。"
         } catch { self.error = error.localizedDescription }
     }
     func deleteHistory(names: Set<String>) {
@@ -140,32 +137,41 @@ final class StudioController: ObservableObject {
 
     /// 运行 probe 获取真机值，填充到各字段的 realValue。
     func refreshRealValues() {
+        let probe = engine.probe
+        let ids = config.fields.map(\.id)
+        let environment = LaunchPlan.cleanEnvironment
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let p = Process()
-            p.executableURL = self?.engine.probe
+            p.executableURL = probe
+            p.environment = environment
             let pipe = Pipe()
             p.standardOutput = pipe
             p.standardError = FileHandle.nullDevice
-            do { try p.run(); p.waitUntilExit() }
+            do { try p.run() }
             catch { return }
             let data = pipe.fileHandleForReading.readDataToEndOfFile()
+            p.waitUntilExit()
             let lines = String(decoding: data, as: UTF8.self).split(separator: "\n")
-            var map: [String: String] = [:]
-            for index in self?.config.fields.indices ?? 0..<0 {
-                let field = self?.config.fields[index]
-                guard let id = field?.id, let v = IdentityField.extractProbeValue(id: id, lines: lines) else { continue }
-                map[id] = v
+            let values = ids.reduce(into: [String: String]()) { result, id in
+                result[id] = IdentityField.extractProbeValue(id: id, lines: lines)
             }
             DispatchQueue.main.async {
-                for index in self?.config.fields.indices ?? 0..<0 {
-                    self?.config.fields[index].realValue = map[self?.config.fields[index].id ?? ""]
-                }
+                guard let self else { return }
+                var fields = self.config.fields
+                for i in fields.indices { fields[i].realValue = values[fields[i].id] }
+                self.config.fields = fields
             }
         }
     }
     func refreshTerminalBindings() {
         do { terminalBindings = try terminalIntegration.bindings() }
         catch { self.error = error.localizedDescription }
+    }
+    func refreshInstalledCommands() {
+        do {
+            try terminalIntegration.refreshEngine(engine: engine)
+            message = "已更新终端组件和命令函数。请新开终端，已打开的窗口仍保留旧函数。"
+        } catch { self.error = error.localizedDescription }
     }
     func selectTerminalProgram() {
         let panel = NSOpenPanel()
@@ -201,8 +207,6 @@ final class StudioController: ObservableObject {
     var dirty: Bool { config != saved }
     var activeIndex: Int? { config.fields.firstIndex { $0.id == activeID } }
     var changedCount: Int { config.fields.filter { field in saved.fields.first { $0.id == field.id } != field }.count }
-    @Published var logURL: URL?
-    var activeLogURL: URL? { logURL ?? session?.logURL }
 
     func generate(_ ids: Set<String>) {
         do {
@@ -211,28 +215,42 @@ final class StudioController: ObservableObject {
             message = "已生成 \(count) 个启用字段；保存后下次沿用。"
         } catch { self.error = error.localizedDescription }
     }
+    private func persist(_ candidate: AppConfiguration, snapshot: AppConfiguration? = nil) throws {
+        if let problem = candidate.configurationError { throw AppError.message(problem) }
+        _ = try MACAddressPolicy.assignments(config: candidate)
+        var next = candidate
+        next.savedAt = Date()
+        try store.commit(next, snapshot: snapshot ?? next)
+        config = next
+        saved = next
+        refreshHistory()
+    }
     @discardableResult func save() -> Bool {
         guard loadFailure == nil else { error = loadFailure; return false }
-        if let error = config.configurationError { self.error = error; return false }
         do {
-            _ = try MACAddressPolicy.assignments(config: config)
-            var next = config
-            next.savedAt = Date()
-            try store.save(next)
-            try store.saveHistory(next)
-            config = next
-            saved = next
+            try persist(config)
             message = "配置已保存到本机，下次启动沿用这些值。"
             return true
         } catch { self.error = error.localizedDescription; return false }
     }
-    func revert() {
-        config = saved
+    private func resetSelection() {
         verifiedPID = ""
         verifiedIdentity = ""
+        if !config.programs.contains(where: { $0.id == selectedProgramID }) {
+            selectedProgramID = config.programs.first?.id
+        }
+    }
+    func revert() {
+        var restored = saved
+        for i in restored.fields.indices {
+            let id = restored.fields[i].id
+            restored.fields[i].realValue = config.fields.first { $0.id == id }?.realValue
+        }
+        config = restored
+        resetSelection()
         message = "已恢复上次保存的配置。"
     }
-    func selectProgram() {
+    func selectProgram(replacing id: UUID? = nil) {
         let panel = NSOpenPanel()
         panel.title = "选择目标程序"
         panel.message = "可以选择 .app 应用或可执行文件；选择 App 后自动识别入口程序。"
@@ -244,26 +262,32 @@ final class StudioController: ObservableObject {
         panel.directoryURL = URL(fileURLWithPath: "/Applications", isDirectory: true)
         if panel.runModal() == .OK, let url = panel.url {
             do {
-                let resolved = try LaunchPlan.resolveProgram(url.path)
-                if let id = selectedProgramID, let index = config.programs.firstIndex(where: { $0.id == id }) {
-                    config.programs[index].program = url.path
-                    if config.programs[index].name.isEmpty { config.programs[index].name = resolved.deletingPathExtension().lastPathComponent }
-                } else {
-                    let program = LaunchProgram(name: resolved.deletingPathExtension().lastPathComponent, program: url.path)
-                    config.programs.append(program)
-                    selectedProgramID = program.id
-                }
-                message = url.pathExtension.lowercased() == "app" ? "已选择 \(url.lastPathComponent)，入口：\(resolved.lastPathComponent)" : "已选择 \(url.lastPathComponent)。"
+                try setProgram(url, replacing: id)
             } catch { self.error = error.localizedDescription }
         }
     }
-    func addProgram() {
-        let program = LaunchProgram(name: "新程序", program: config.target.program)
-        config.programs.append(program)
-        selectedProgramID = program.id
+    func setProgram(_ url: URL, replacing id: UUID? = nil) throws {
+        let resolved = try LaunchPlan.resolveProgram(url.path)
+        let name = resolved.deletingPathExtension().lastPathComponent
+        if let id {
+            guard let index = config.programs.firstIndex(where: { $0.id == id }), !isProgramRunning(id) else {
+                throw AppError.message("请先停止该程序，或重新选择列表项。")
+            }
+            var item = config.programs[index]
+            let oldName = (try? LaunchPlan.resolveProgram(item.program))?.deletingPathExtension().lastPathComponent
+            if item.name.isEmpty || item.name == oldName { item.name = name }
+            item.program = url.path
+            config.programs[index] = item
+            selectedProgramID = id
+        } else {
+            let program = LaunchProgram(name: name, program: url.path)
+            config.programs.append(program)
+            selectedProgramID = program.id
+        }
+        message = "已选择 \(url.lastPathComponent)，入口为 \(resolved.lastPathComponent)。"
     }
     func removeProgram(_ id: UUID) {
-        stopProgram(id)
+        if isProgramRunning(id) { message = "已从列表移除，进程仍在运行。可从运行日志停止。" }
         config.programs.removeAll { $0.id == id }
         if selectedProgramID == id { selectedProgramID = config.programs.first?.id }
     }
@@ -278,44 +302,84 @@ final class StudioController: ObservableObject {
             config.programs[index].directory = url.path
         }
     }
-    func isProgramRunning(_ id: UUID) -> Bool { sessions[id]?.process.isRunning == true }
+    func isProgramRunning(_ id: UUID) -> Bool { sessions[id] != nil }
     func stopProgram(_ id: UUID) {
-        sessions[id]?.stop()
-        sessions.removeValue(forKey: id)
+        guard let session = sessions[id] else { return }
+        session.stop()
+        setStatus(id, session.mode == .attach ? "正在断开连接…" : "正在停止…")
+    }
+    func showLog(_ id: UUID) {
+        selectedLogID = id
+        page = "logs"
+    }
+    private func refreshLog() {
+        let text = activeLogURL.map { EngineSession.readLog(at: $0) } ?? ""
+        if text != logs { logs = text }
+    }
+    private func setStatus(_ id: UUID, _ text: String) {
+        if let index = runLogs.firstIndex(where: { $0.id == id }) {
+            runLogs[index].status = text
+            runLogs[index].connecting = false
+        }
+    }
+    private func launch(_ plan: LaunchPlan, id: UUID, title: String, mode: TargetMode,
+                        verification: AppConfiguration? = nil) throws {
+        let directory = store.url.deletingLastPathComponent().appendingPathComponent("Logs", isDirectory: true)
+        let session = try EngineSession(plan: plan, mode: mode, logDirectory: directory)
+        do {
+            try session.start(input: plan.input) { [weak self, weak session] code in
+                guard let self, let session, self.sessions[id] === session else { return }
+                let result: String
+                if let verification, code == 0 {
+                    result = Self.verificationStatus(output: session.readLog(), config: verification)
+                } else if mode == .attach && code == 0 {
+                    result = session.readLog().contains("DETACHED: process-terminated") ? "目标进程已退出，连接已结束" : "已断开连接，目标进程继续运行"
+                } else {
+                    result = "\(title) 已退出（\(code)）"
+                }
+                self.sessions.removeValue(forKey: id)
+                self.setStatus(id, result)
+                if self.selectedLogID == id { self.refreshLog() }
+                self.message = result
+                if self.sessions.isEmpty { self.timer?.invalidate(); self.timer = nil }
+            }
+        } catch {
+            session.stop()
+            throw error
+        }
+        sessions[id] = session
+        let state = verification != nil ? "正在验证设备标识…" : mode == .attach ? "正在连接…" :
+            "\(title) 运行中 · PID \(session.process.processIdentifier)"
+        runLogs.removeAll { $0.id == id }
+        runLogs.insert(RunLog(id: id, title: title, url: session.logURL, status: state, connecting: mode == .attach), at: 0)
+        selectedLogID = id
+        message = state
+        if timer == nil {
+            timer = Timer.scheduledTimer(withTimeInterval: 0.3, repeats: true) { [weak self] timer in
+                guard let self else { timer.invalidate(); return }
+                if self.selectedMode != nil { self.refreshLog() }
+                if let connection = self.sessions[self.utilityID], connection.mode == .attach,
+                   self.runLogs.first(where: { $0.id == self.utilityID })?.connecting == true,
+                   connection.readLog().contains("READY:") {
+                    self.setStatus(self.utilityID, "已连接")
+                }
+            }
+        }
     }
     func startProgram(_ id: UUID, saving: Bool = true) {
-        guard config.programs.contains(where: { $0.id == id }), !isProgramRunning(id) else { return }
+        guard let program = config.programs.first(where: { $0.id == id }), !isProgramRunning(id) else { return }
         do {
+            let plan = try LaunchPlan.build(config: config.target(for: program), engine: engine)
             if saving && !save() { return }
-            guard let savedProgram = config.programs.first(where: { $0.id == id }) else { return }
-            let effective = config.target(for: savedProgram)
-            let plan = try LaunchPlan.build(config: effective, engine: engine)
-            let directory = store.url.deletingLastPathComponent().appendingPathComponent("Logs", isDirectory: true)
-            let session = try EngineSession(plan: plan, mode: .launch, logDirectory: directory)
-            sessions[id] = session
-            logs = session.readLog()
-            logURL = session.logURL
+            try launch(plan, id: id, title: program.displayName, mode: .launch)
             selectedProgramID = id
-            message = "正在启动 \(savedProgram.displayName)…"
-            try session.start(input: nil) { [weak self, weak session] code in
-                guard let self, let session, self.sessions[id] === session else { return }
-                self.sessions.removeValue(forKey: id)
-                self.logs = session.readLog()
-                self.logURL = session.logURL
-                self.message = "\(savedProgram.displayName) 已退出（\(code)）"
-            }
-            status = "\(savedProgram.displayName) 运行中 · PID \(session.process.processIdentifier)"
-        } catch {
-            sessions.removeValue(forKey: id)
-            self.error = error.localizedDescription
-        }
+        } catch { self.error = error.localizedDescription }
     }
     func startAutoPrograms() {
-        guard config.programs.contains(where: { $0.autoStart && !isProgramRunning($0.id) }) else { return }
-        if !save() { return }
-        for program in config.programs where program.autoStart && !isProgramRunning(program.id) {
-            startProgram(program.id, saving: false)
-        }
+        let ids = config.programs.filter { $0.autoStart && !$0.program.isEmpty && !isProgramRunning($0.id) }.map(\.id)
+        guard save() else { return }
+        if ids.isEmpty { message = "已保存，没有需要启动的程序。"; return }
+        for id in ids { startProgram(id, saving: false) }
     }
     func selectPython() {
         let panel = NSOpenPanel()
@@ -363,15 +427,18 @@ final class StudioController: ObservableObject {
         message = "已核对 PID \(pid)：\(config.target.processName)"
     }
     func run(probe: Bool = false) {
-        guard !running, loadFailure == nil else { return }
+        guard loadFailure == nil else { return }
+        if !probe && config.target.mode == .launch { startAutoPrograms(); return }
+        guard !running else { return }
         do {
             var effective = config
             if probe {
+                guard config.canVerify else { throw AppError.message("验证仅检查设备标识，请开启总开关并启用至少一个设备标识。") }
                 effective.target.mode = .launch
                 effective.target.program = engine.probe.path
                 effective.target.arguments = ""
                 effective.target.directory = ""
-            } else if effective.target.mode == .attach {
+            } else {
                 guard verifiedPID == effective.target.pid, !verifiedIdentity.isEmpty,
                       ps(["-p", verifiedPID, "-o", "lstart=,comm="]) == verifiedIdentity else {
                     throw AppError.message("请先选择运行中的进程或点击「核对 PID」。进程重启后必须重新核对。")
@@ -379,47 +446,23 @@ final class StudioController: ObservableObject {
             }
             let plan = try LaunchPlan.build(config: effective, engine: engine)
             if !probe && !save() { return }
-            let directory = store.url.deletingLastPathComponent().appendingPathComponent("Logs", isDirectory: true)
-            let next = try EngineSession(plan: plan, mode: effective.target.mode, logDirectory: directory)
-            session = next
-            verification = probe ? effective : nil
-            logs = ""
-            runningMode = effective.target.mode
-            runningTargetPID = effective.target.pid
-            status = probe ? "正在验证当前配置…" : effective.target.mode == .attach ? "正在连接目标进程…" : "正在启动目标程序…"
-            running = true
+            try launch(plan, id: utilityID, title: probe ? "验证设备标识" : "连接 PID \(verifiedPID)",
+                       mode: effective.target.mode, verification: probe ? effective : nil)
             page = "logs"
-            try next.start(input: plan.input) { [weak self, weak next] code in
-                guard let self, let next, self.session === next else { return }
-                self.logs = next.readLog()
-                self.running = false
-                self.timer?.invalidate()
-                self.timer = nil
-                if let verify = self.verification, code == 0 {
-                    let failures = Self.verify(output: self.logs, config: verify)
-                    self.status = failures.isEmpty ? "验证通过：所有启用字段均已生效" : "验证失败：" + failures.joined(separator: "、")
-                } else {
-                    self.status = code == 0 ? (next.mode == .attach ? (self.logs.contains("DETACHED: process-terminated") ? "目标进程已退出，连接已结束" : "已断开连接，目标进程继续运行") : "目标进程已退出（0）") : "运行失败 / 退出码 \(code)，请查看日志"
-                }
-                self.verification = nil
-            }
-            if effective.target.mode == .launch && !probe { status = "运行中 · PID \(next.process.processIdentifier)" }
-            timer?.invalidate()
-            timer = Timer.scheduledTimer(withTimeInterval: 0.3, repeats: true) { [weak self] _ in
-                guard let self, let session = self.session else { return }
-                self.logs = session.readLog()
-                if self.runningMode == .attach && self.logs.contains("READY:") { self.status = "已连接 · PID \(self.runningTargetPID)" }
-            }
-        } catch {
-            session?.stop()
-            running = false
-            timer?.invalidate()
-            self.error = error.localizedDescription
-            status = "未启动"
-        }
+        } catch { self.error = error.localizedDescription }
     }
-    func stop() { session?.stop(); status = runningMode == .attach ? "正在断开连接…" : "正在停止本次启动的进程…" }
-    func prepareToQuit() { if session?.mode == .attach { session?.stop() }; timer?.invalidate() }
+    func stop() { if let id = selectedLogID { stopProgram(id) } }
+    func prepareToQuit() {
+        for session in sessions.values where session.mode == .attach { session.stop() }
+        timer?.invalidate()
+    }
+    static func verificationStatus(output: String, config: AppConfiguration) -> String {
+        guard config.canVerify else { return "未验证：没有启用的设备标识。" }
+        let failures = verify(output: output, config: config)
+        let count = config.fields.filter(\.enabled).count
+        let result = failures.isEmpty ? "验证通过：\(count) 项设备标识" : "设备标识验证失败：" + failures.joined(separator: "、")
+        return result + "。未验证区域、系统与安全设置或 ifconfig 输出。"
+    }
     private static func preservedMAC(_ line: String) -> Bool {
         ["02:00:00:00:00:00", "00:00:00:00:00:00", "FF:FF:FF:FF:FF:FF"].contains { line.hasSuffix("=" + $0) }
     }

@@ -1,5 +1,5 @@
 
-import pathlib, re, subprocess, tempfile
+import os, pathlib, re, subprocess, tempfile
 root = pathlib.Path(__file__).resolve().parent.parent
 source = (root / "spoof.c").read_text()
 assert "ifconfig_view_enabled()" in source, "network rewrites must be gated to ifconfig"
@@ -24,4 +24,5 @@ with tempfile.TemporaryDirectory(prefix="dolos-mac-policy-") as directory:
     (work / "policy.c").write_text(source + (root / "tests/mac_policy.c").read_text())
     subprocess.run(["xcrun", "clang", "-Wall", "-Wextra", "-fsanitize=address,undefined", "-g", str(work / "policy.c"),
                     "-o", str(work / "policy"), "-framework", "IOKit", "-framework", "CoreFoundation"], check=True)
-    subprocess.run([str(work / "policy")], check=True)
+    clean = {k: v for k, v in os.environ.items() if not k.startswith(("SPOOF_", "DYLD_"))}
+    subprocess.run([str(work / "policy")], check=True, env=clean)

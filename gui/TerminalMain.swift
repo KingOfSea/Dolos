@@ -24,15 +24,15 @@ struct TerminalMain {
               dolos-run --remove <命令名>
               dolos-run --list
             每次读取已保存值，不生成或修改配置；保留终端输入输出和当前目录。
-            --refresh-engine 更新已注册命令使用的引擎，不改命令或 shell 配置。
+            --refresh-engine 更新已注册命令的引擎和函数，不改绑定或 .zshrc。
             --install 为 zsh 注册命令，新开终端后直接输入该命令即可。
-            全部字段关闭时直接运行原程序。DOLOS_CONFIG 可指定配置文件。
+            总开关关闭或没有启用项时直接运行原程序。DOLOS_CONFIG 可指定配置文件。
             """)
             return
         }
         if args == ["--refresh-engine"] {
             try integration.refreshEngine(engine: engine)
-            print("已刷新终端引擎；重新启动目标程序后生效。")
+            print("终端组件刷新完成。请新开终端以加载更新后的函数。")
             return
         }
         if args.first == "--install", args.count == 3 {

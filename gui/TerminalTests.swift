@@ -55,6 +55,29 @@ struct TerminalTests {
         do { _ = try integration.update(name: "x;touch BAD", program: engine.probe.path, config: config, engine: engine) }
         catch { rejected = true }
         guard rejected else { throw AppError.message("invalid command accepted") }
+        // A missing trailing newline must not join lines when the user appends settings later.
+        let noNewline = "export ONE=1"
+        try noNewline.write(to: destination, atomically: true, encoding: .utf8)
+        for name in ["claude", "codex"] {
+            try integration.update(name: name, program: "/usr/bin/true", config: config, engine: engine)
+        }
+        let generated = try String(contentsOf: integration.script, encoding: .utf8)
+        guard !generated.contains("pkill"), !generated.contains("rm -"), !generated.contains("shell-snapshots"),
+              generated.contains("function codex"), generated.contains("function claude") else {
+            throw AppError.message("unexpected side effects in command scripts")
+        }
+        try "old script".write(to: integration.script, atomically: true, encoding: .utf8)
+        let rcBefore = try Data(contentsOf: destination)
+        try integration.refreshEngine(engine: engine)
+        guard try String(contentsOf: integration.script, encoding: .utf8) == generated,
+              try Data(contentsOf: destination) == rcBefore else { throw AppError.message("script upgrade failed") }
+        try (String(decoding: rcBefore, as: UTF8.self) + "export TWO=2\n").write(to: destination, atomically: true, encoding: .utf8)
+        for name in ["claude", "codex"] {
+            try integration.update(name: name, program: nil, config: config, engine: engine)
+        }
+        guard try String(contentsOf: destination, encoding: .utf8) == "export ONE=1\nexport TWO=2\n" else {
+            throw AppError.message("the two settings were joined on uninstall")
+        }
         let malformed = original + TerminalIntegration.begin
         try malformed.write(to: destination, atomically: true, encoding: .utf8)
         rejected = false

@@ -1,7 +1,11 @@
 #!/usr/bin/env bash
 # test.sh —— 端到端验证：先取真实值做对照，再验证 hook 后所有读取路径都被改写
 set -uo pipefail
+# Baselines must not inherit an installed terminal binding's overrides.
+for key in "${!SPOOF_@}" "${!DYLD_@}"; do unset "$key"; done
+unset DOLOS_CONFIG
 cd "$(dirname "$0")"
+mkdir -p gui/build
 
 FAKE_UUID="7E3A9C10-4B2D-4F58-9A61-0C5D2E8F1B33"
 FAKE_SERIAL="C02XFAKE1234"

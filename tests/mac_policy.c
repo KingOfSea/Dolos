@@ -3,7 +3,8 @@
 static CFTypeRef fixture_value;
 static CFMutableDictionaryRef fixture_dictionary;
 static unsigned checks;
-static const UInt8 expected_mac[6] = {2,219,164,42,136,85};
+/* Same independent en7 vector as gui/Tests.swift, with the default one-byte prefix. */
+static const UInt8 expected_mac[6] = {0x02,0x5f,0x36,0x9d,0xbe,0xa4};
 static void expect(int condition, const char *label) {
     if (!condition) { fprintf(stderr, "FAIL: %s\n", label); exit(1); }
     ++checks;

@@ -14,6 +14,10 @@ import sys
 import tempfile
 import time
 
+for key in list(os.environ):
+    if key.startswith(("SPOOF_", "DYLD_")):
+        del os.environ[key]
+
 engine = Path(sys.argv[1]).resolve()
 runner = engine / "dolos-run"
 node_path = shutil.which("node")

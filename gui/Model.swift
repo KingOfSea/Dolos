@@ -111,7 +111,7 @@ struct IdentityField: Codable, Equatable, Identifiable {
             guard (1...63).contains(rule.length) else { return "总长度必须为 1–63 个字符。" }
             guard rule.prefix.count + rule.suffix.count < rule.length else { return "前后缀之间至少保留 1 位随机字符。" }
             let allowed = kind == .hostname ? Alphabet.lowerDigits.characters + "-" : rule.alphabet.characters
-            let prefixSuffixAllowed = allowed + "+"
+            let prefixSuffixAllowed = allowed + (id == "kbd" ? "+" : "")
             guard (rule.prefix + rule.suffix).allSatisfy({ prefixSuffixAllowed.contains($0) }) else { return "前缀和后缀包含字符集之外的字符。" }
             if kind == .hostname && (rule.prefix.hasPrefix("-") || rule.suffix.hasSuffix("-")) { return "主机名不能以连字符开头或结尾。" }
         case .mac:
@@ -288,6 +288,7 @@ struct LaunchProgram: Identifiable, Codable, Equatable {
     var argumentList: [String] { arguments.components(separatedBy: .newlines).filter { !$0.isEmpty } }
     var displayName: String {
         if !name.isEmpty { return name }
+        if program.isEmpty { return "尚未选择程序" }
         return URL(fileURLWithPath: program).deletingPathExtension().lastPathComponent
     }
 }
@@ -356,10 +357,7 @@ struct RegionPreset: Identifiable, Codable, Equatable {
                      wifi5GHzExt: true, wifi6GHz: false),
     ]
 
-    /* 每个区域对应的 SPOOF 环境变量。
-     * 国家码（Wi-Fi 监管国）跟随选区：id 即 ISO 3166-1 alpha-2。
-     * 信道支持（5GHz Ext / 6GHz）不在此处输出：由 RegionView 同步到
-     * SecurityConfig，后者始终显式设置 "1" 或 "0"，确保用户可覆盖。 */
+    // 由 SecurityConfig 保存用户在地区预设基础上修改的无线设置。
     var environment: [String: String] {
         return [
             "SPOOF_REGION_INFO": regionInfo,
@@ -425,7 +423,22 @@ struct RegionConfig: Codable, Equatable {
 }
 
 /* 系统与安全：SIP、MDM、Wi-Fi 无线监管/信道 */
+struct WiFiSettings: Codable, Equatable {
+    var country: String
+    var extended5GHz: Bool
+    var sixGHz: Bool
+}
+
 struct SecurityConfig: Codable, Equatable {
+    var wifiBeforeRegion: WiFiSettings?
+    var wifi: WiFiSettings {
+        get { WiFiSettings(country: wifiCountry, extended5GHz: wifi5GHzExt, sixGHz: wifi6GHz) }
+        set {
+            wifiCountry = newValue.country
+            wifi5GHzExt = newValue.extended5GHz
+            wifi6GHz = newValue.sixGHz
+        }
+    }
     var spoofSIP = false
     var sipEnabled = true            /* true=Enabled，false=Disabled */
     var mdmEmpty = false
@@ -498,8 +511,9 @@ struct AppConfiguration: Codable, Equatable {
         target = try c.decodeIfPresent(TargetConfiguration.self, forKey: .target) ?? TargetConfiguration()
         region = try c.decodeIfPresent(RegionConfig.self, forKey: .region) ?? RegionConfig()
         security = try c.decodeIfPresent(SecurityConfig.self, forKey: .security) ?? SecurityConfig()
-        programs = try c.decodeIfPresent([LaunchProgram].self, forKey: .programs) ?? []
-        if try c.decodeIfPresent([LaunchProgram].self, forKey: .programs) == nil, !target.program.isEmpty {
+        if let list = try c.decodeIfPresent([LaunchProgram].self, forKey: .programs) {
+            programs = list
+        } else if !target.program.isEmpty {
             programs = [LaunchProgram(name: "", program: target.program, arguments: target.arguments, directory: target.directory)]
         }
         savedAt = try c.decodeIfPresent(Date.self, forKey: .savedAt)
@@ -549,8 +563,39 @@ struct AppConfiguration: Codable, Equatable {
         guard region.enabled else { return nil }
         return RegionPreset.all.first { $0.id == region.presetID }
     }
+    mutating func setRegionEnabled(_ enabled: Bool) {
+        guard region.enabled != enabled else { return }
+        if enabled {
+            security.wifiBeforeRegion = security.wifi
+            region.enabled = true
+            selectRegion(region.presetID)
+        } else {
+            // Legacy files have no snapshot. Keep manual values that differ from the preset.
+            if let original = security.wifiBeforeRegion {
+                security.wifi = original
+            } else if let preset = activeRegionPreset {
+                if security.wifiCountry == preset.id { security.wifiCountry = "" }
+                if security.wifi5GHzExt == preset.wifi5GHzExt { security.wifi5GHzExt = false }
+                if security.wifi6GHz == preset.wifi6GHz { security.wifi6GHz = false }
+            }
+            security.wifiBeforeRegion = nil
+            region.enabled = false
+        }
+    }
+    mutating func selectRegion(_ id: String) {
+        guard let preset = RegionPreset.all.first(where: { $0.id == id }) else { return }
+        region.presetID = id
+        if region.enabled {
+            security.wifi = WiFiSettings(country: id, extended5GHz: preset.wifi5GHzExt, sixGHz: preset.wifi6GHz)
+        }
+    }
+    var usesEngine: Bool {
+        enabled && (fields.contains(where: \.enabled) || activeRegionPreset != nil || !security.environment.isEmpty)
+    }
+    var canVerify: Bool { enabled && fields.contains(where: \.enabled) }
     var configurationError: String? {
         if let error = fieldErrors.first { return error }
+        if region.enabled && activeRegionPreset == nil { return "请重新选择有效地区。" }
         return region.validationError
     }
     var environment: [String: String] {
@@ -594,6 +639,7 @@ struct AppConfiguration: Codable, Equatable {
             "ssd": .serial, "battery": .serial, "coverglass": .serial,
             "panel": .serial, "als": .serial, "kbd": .serial, "touchid": .serial,
         ]
+        guard Set(programs.map(\.id)).count == programs.count else { throw AppError.message("配置中的程序 ID 重复。") }
         guard version == 1, fields.count == kinds.count, Set(fields.map(\.id)) == Set(kinds.keys), fields.allSatisfy({ kinds[$0.id] == $0.kind }) else { throw AppError.message("配置文件版本或字段结构不正确。原文件未被覆盖。") }
     }
 }
@@ -621,6 +667,9 @@ struct ConfigurationStore {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         let data = try encoder.encode(config)
+        try writePrivate(data, to: url)
+    }
+    private func writePrivate(_ data: Data, to url: URL) throws {
         let directory = url.deletingLastPathComponent()
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         let temporary = directory.appendingPathComponent(".config-\(UUID().uuidString).tmp")
@@ -639,17 +688,21 @@ struct ConfigurationStore {
         f.locale = Locale(identifier: "en_US_POSIX")
         return f
     }()
-    static func historyFileName(from date: Date) -> String { historyDateFormatter.string(from: date) + ".json" }
+    @discardableResult func saveHistory(_ config: AppConfiguration) throws -> URL {
+        let stamp = Self.historyDateFormatter.string(from: config.savedAt ?? Date())
+        let file = historyDirectory.appendingPathComponent("\(stamp)-\(UUID().uuidString).json")
+        try writePrivate(JSONEncoder().encode(config), to: file)
+        return file
+    }
 
-    /* 保存历史快照；同名（同一秒内）会覆盖 */
-    func saveHistory(_ config: AppConfiguration) throws {
-        let directory = historyDirectory
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        let name = Self.historyFileName(from: config.savedAt ?? Date())
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        let data = try encoder.encode(config)
-        try data.write(to: directory.appendingPathComponent(name), options: .atomic)
+    // Create the snapshot before replacing config.json. Never report a failed save after commit.
+    func commit(_ config: AppConfiguration, snapshot: AppConfiguration) throws {
+        let file = try saveHistory(snapshot)
+        do { try save(config) }
+        catch {
+            try? FileManager.default.removeItem(at: file)
+            throw error
+        }
     }
 
     struct HistoryItem: Identifiable {
@@ -657,7 +710,7 @@ struct ConfigurationStore {
         let url: URL
         let modifiedAt: Date
         var id: String { name }
-        var displayName: String { name.replacingOccurrences(of: ".json", with: "") }
+        var displayName: String { String(name.dropLast(5).prefix(21)) }
     }
     func listHistory() -> [HistoryItem] {
         guard let names = try? FileManager.default.contentsOfDirectory(atPath: historyDirectory.path) else { return [] }
@@ -716,14 +769,16 @@ struct LaunchPlan {
         guard FileManager.default.fileExists(atPath: executable.path, isDirectory: &isDirectory), !isDirectory.boolValue, FileManager.default.isExecutableFile(atPath: executable.path) else { throw AppError.message("所选文件不存在或没有执行权限：\(executable.path)") }
         return executable
     }
+    static var cleanEnvironment: [String: String] {
+        ProcessInfo.processInfo.environment.filter { !$0.key.hasPrefix("SPOOF_") && !$0.key.hasPrefix("DYLD_") }
+    }
     static func build(config: AppConfiguration, engine: EnginePaths, attachingPID: Int32? = nil) throws -> LaunchPlan {
         if let error = config.configurationError { throw AppError.message(error) }
-        guard config.enabled else { throw AppError.message("总开关已关闭，请先在界面中开启。") }
-        guard config.fields.contains(where: \.enabled) else { throw AppError.message("请至少启用一个设备标识字段。") }
-        _ = try MACAddressPolicy.assignments(config: config)
+        if config.usesEngine { _ = try MACAddressPolicy.assignments(config: config) }
         let target = config.target
-        var environment = ProcessInfo.processInfo.environment.filter { !$0.key.hasPrefix("SPOOF_") && !$0.key.hasPrefix("DYLD_") }
+        var environment = cleanEnvironment
         if target.mode == .attach {
+            guard config.canVerify else { throw AppError.message("连接已有进程需要打开总开关并启用设备标识。") }
             guard let pid = attachingPID ?? Int32(target.pid), pid > 0, pid != getpid(), kill(pid, 0) == 0 else { throw AppError.message("目标 PID 无效、已退出，或当前用户无权访问。请重新选择进程。") }
             let python = try resolveProgram(target.python)
             guard FileManager.default.fileExists(atPath: engine.attachLibrary.path) else { throw AppError.message("缺少附加引擎，请重新构建应用。") }
@@ -742,6 +797,10 @@ struct LaunchPlan {
             var isDirectory: ObjCBool = false
             guard path.hasPrefix("/"), FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory), isDirectory.boolValue else { throw AppError.message("工作目录不存在或不是文件夹。") }
             working = URL(fileURLWithPath: path)
+        }
+        if !config.usesEngine {
+            return LaunchPlan(executable: executable, arguments: target.argumentList, environment: environment,
+                              directory: working, input: nil, targetExecutable: executable)
         }
         guard FileManager.default.isExecutableFile(atPath: engine.wrapper.path), FileManager.default.fileExists(atPath: engine.library.path) else { throw AppError.message("内置启动器或注入库缺失，请重新构建应用。") }
         environment.merge(config.environment) { _, new in new }
@@ -781,7 +840,8 @@ final class EngineSession {
         if mode == .attach { try? inputPipe?.fileHandleForWriting.close(); inputPipe = nil }
         else if process.isRunning { process.terminate() }
     }
-    func readLog() -> String {
+    func readLog() -> String { Self.readLog(at: logURL) }
+    static func readLog(at logURL: URL) -> String {
         guard let handle = try? FileHandle(forReadingFrom: logURL) else { return "" }
         defer { try? handle.close() }
         let size = (try? handle.seekToEnd()) ?? 0

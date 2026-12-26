@@ -16,7 +16,7 @@ struct RegionPage: View {
     @ObservedObject var store: StudioController
 
     private var preset: RegionPreset? {
-        RegionPreset.all.first { $0.id == store.selectedRegion }
+        store.config.activeRegionPreset
     }
 
     var body: some View {
@@ -30,30 +30,25 @@ struct RegionPage: View {
                     HStack {
                         Text("区域伪装").fontWeight(.semibold)
                         Spacer()
-                        Toggle("启用", isOn: $store.config.region.enabled).toggleStyle(.switch).controlSize(.mini)
+                        Toggle("启用", isOn: Binding(get: { store.config.region.enabled },
+                            set: { store.config.setRegionEnabled($0) })).toggleStyle(.switch).controlSize(.mini)
                     }
 
                     if store.config.region.enabled {
                         /* 地区下拉 */
                         VStack(alignment: .leading, spacing: 8) {
                             caption("目标地区")
-                            Picker("选择地区", selection: $store.selectedRegion) {
+                            Picker("选择地区", selection: Binding(
+                                get: { store.config.region.presetID },
+                                set: { store.config.selectRegion($0) })) {
                                 ForEach(RegionPreset.all) { region in
                                     Text(region.name).tag(region.id)
                                 }
                             }
                             .pickerStyle(.menu)
                             .labelsHidden()
-                            .onChange(of: store.selectedRegion) { newID in
-                                store.config.region.presetID = newID
-                                /* 同步 SecurityConfig 中的 Wi-Fi 无线监管与信道绑定 */
-                                store.config.security.wifiCountry = newID
-                                if let preset = RegionPreset.all.first(where: { $0.id == newID }) {
-                                    store.config.security.wifi5GHzExt = preset.wifi5GHzExt
-                                    store.config.security.wifi6GHz = preset.wifi6GHz
-                                }
-                                store.message = "已选择地区及 Wi-Fi 信道预设；时区和语言按下方开关生效。"
-                            }
+                            Text("切换地区会套用该地区的 Wi-Fi 预设。关闭区域伪装后恢复启用前的无线设置。")
+                                .font(.caption).foregroundStyle(.secondary)
                         }
 
                         if let preset {
@@ -99,9 +94,9 @@ struct RegionPage: View {
                                 VStack(alignment: .leading, spacing: 4) {
                                     RegionFieldRow(label: "region-info（销售地区）", value: preset.regionInfo)
                                     RegionFieldRow(label: "country-of-origin（产地）", value: preset.countryOfOrigin)
-                                    RegionFieldRow(label: "Wi-Fi 国家码（IO80211CountryCode）", value: preset.id)
-                                    RegionFieldRow(label: "5GHz 信道 100–144（DFS）", value: preset.wifi5GHzExt ? "支持" : "不支持")
-                                    RegionFieldRow(label: "6GHz / Wi-Fi 6E", value: preset.wifi6GHz ? "支持" : "不支持")
+                                    RegionFieldRow(label: "Wi-Fi 国家码（IO80211CountryCode）", value: store.config.security.wifiCountry.isEmpty ? preset.id : store.config.security.wifiCountry)
+                                    RegionFieldRow(label: "5GHz 信道 100–144（DFS）", value: store.config.security.wifi5GHzExt ? "支持" : "不支持")
+                                    RegionFieldRow(label: "6GHz / Wi-Fi 6E", value: store.config.security.wifi6GHz ? "支持" : "不支持")
                                 }
                                 .padding(12)
                                 .background(pageColor, in: RoundedRectangle(cornerRadius: 8))
