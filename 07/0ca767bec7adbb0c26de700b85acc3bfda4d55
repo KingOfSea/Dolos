@@ -1,0 +1,35 @@
+gui/Controller.swift
+  s_3311c69f567d3d::t_62184a22582a89 56-57,94,111,114,117-128
+gui/App.swift
+  s_3311c69f567d3d::t_3d5f8ae16a6d28 12-19,45-47,67,209,252-253,413-414,433-435,959,989,1101,1108-1109,1114
+gui/ControllerTests.swift
+  s_3311c69f567d3d::t_f4e6aaf0a09cbd 90-99
+gui/RegionView.swift
+  s_3311c69f567d3d::t_b1996778ebfa7e 189-197,204,210
+docs/Dolos功能覆盖与验证边界.md
+  s_847164637d79fc::t_4d3eae51406361 1-88
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.9",
+  "base_commit_sha": "070ca767bec7adbb0c26de700b85acc3bfda4d55",
+  "prompts": {},
+  "sessions": {
+    "s_3311c69f567d3d": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2b304-7dc9-7a82-b856-f4a89a84235b",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "KingOfSea <kingofsea@users.noreply.github.com>"
+    },
+    "s_847164637d79fc": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2b2d4-3e94-7692-b720-0037102d544f",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "KingOfSea <kingofsea@users.noreply.github.com>"
+    }
+  }
+}
