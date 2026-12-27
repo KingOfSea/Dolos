@@ -202,6 +202,7 @@ let pageColor = Color(nsColor: NSColor(name: nil) { appearance in
 struct StudioView: View {
     @ObservedObject var store: StudioController
     @AppStorage("appearance") private var appearance = "system"
+    @State private var argumentEditor: LaunchProgram?
     @State private var processEditor: ProcessEditorRequest?
     @State private var fieldQuery = ""
     @State private var fieldFilter = 0
@@ -261,6 +262,9 @@ struct StudioView: View {
         .alert("操作未完成", isPresented: Binding(get: { store.error != nil }, set: { if !$0 { store.error = nil } })) {
             Button("好", role: .cancel) { store.error = nil }
         } message: { Text(store.error ?? "") }
+        .sheet(item: $argumentEditor) { program in
+            ArgumentEditor(store: store, program: program)
+        }
         .sheet(item: $processEditor) { request in
             ProcessEntryEditor(store: store, original: request.entry)
         }
@@ -515,14 +519,10 @@ struct StudioView: View {
                         }.labelsHidden().pickerStyle(.segmented).frame(width: 218)
                             .accessibilityIdentifier("target-mode")
                         Spacer()
-                        Button {
+                        ProcessAction("plus", addingProgram ? "添加程序" : "添加进程", .primary) {
                             if addingProgram { store.selectProgram() }
                             else { processEditor = ProcessEditorRequest(entry: nil) }
-                        } label: {
-                            Label(addingProgram ? "添加程序" : "添加进程", systemImage: "plus")
-                        }.buttonStyle(.borderedProminent).controlSize(.large)
-                            .accessibilityIdentifier(addingProgram ? "choose-program" : "add-process")
-                            .help(addingProgram ? "向列表追加程序，保留已有设置" : "从列表选择进程，或手动输入 PID")
+                        }.accessibilityIdentifier(addingProgram ? "choose-program" : "add-process")
                     }.padding(.horizontal, 20).padding(.vertical, 16)
                     Divider()
                     ScrollViewReader { proxy in
@@ -559,12 +559,13 @@ struct StudioView: View {
                             if let selected = store.config.programs.first(where: { $0.id == store.selectedProgramID }) {
                                 detail("当前程序", selected.displayName)
                                 detail("启动参数", selected.argumentList.isEmpty ? "无" : selected.argumentList.joined(separator: "\n"))
-                                detail("工作目录", selected.directory.isEmpty ? "程序所在目录" : selected.directory)
                             }
                         } else {
                             detail("进程条目", "\(store.config.target.listedProcesses.count) 个")
                             detail("目标 PID", store.config.target.pid.isEmpty ? "尚未指定" : store.config.target.pid)
-                            detail("进程名称", store.config.target.processName)
+                            if let entry = store.config.target.listedProcesses.first(where: { $0.pid == store.config.target.pid }) {
+                                detail("进程名称", ProcessPresentation(entry).title)
+                            }
                         }
                         detail("设备标识", "使用设备标识页中启用的 \(store.config.fields.filter(\.enabled).count) 个字段，不自动重新生成。")
                         detail("详细日志", store.config.target.verbose ? "开启" : "关闭")
@@ -577,105 +578,59 @@ struct StudioView: View {
         }
     }
     private var launchList: some View {
-        group {
+        VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text("程序列表（\(store.config.programs.count)）").font(.headline)
+                Text("程序列表").font(.headline)
+                Text(String(store.config.programs.count)).foregroundStyle(.secondary)
                 Spacer()
                 let pending = pendingPrograms
-                Button((store.dirty ? "保存并启动 " : "启动 ") + "\(pending) 项") { store.startAutoPrograms() }
-                    .disabled(pending == 0 || store.loadFailure != nil)
+                Text("待启动 \(pending) 项").font(.caption).foregroundStyle(.secondary)
+                ProcessAction("forward.fill", (store.dirty ? "保存并批量启动 " : "批量启动 ") + "\(pending) 项") {
+                    store.startAutoPrograms()
+                }.disabled(pending == 0 || store.loadFailure != nil)
                     .accessibilityIdentifier("run-target")
             }
             if store.config.programs.isEmpty {
-                Text("点击右上角「添加程序」选择 .app 或可执行文件。").foregroundStyle(.secondary)
-            } else {
-                ForEach($store.config.programs) { $program in
-                    VStack(alignment: .leading, spacing: 10) {
-                        HStack {
-                            TextField("显示名称", text: $program.name)
-                            Toggle("批量启动", isOn: $program.autoStart).toggleStyle(.checkbox).disabled(program.program.isEmpty)
-                            if store.isProgramRunning(program.id) {
-                                Button("停止", role: .destructive) { store.stopProgram(program.id) }
-                            } else {
-                                Button(store.dirty ? "保存并启动" : "启动") { store.startProgram(program.id) }.disabled(program.program.isEmpty)
-                                    .buttonStyle(.borderedProminent)
-                            }
-                            Button("移除", role: .destructive) { store.removeProgram(program.id) }
-                        }
-                        HStack {
-                            Text(program.program.isEmpty ? "尚未选择程序" : program.program)
-                                .font(.caption).textSelection(.enabled).lineLimit(2)
-                            Spacer()
-                            if store.runLogs.contains(where: { $0.id == program.id }) {
-                                Button("日志") { store.showLog(program.id) }
-                            }
-                            Button("更换程序…") { store.selectProgram(replacing: program.id) }
-                                .disabled(store.isProgramRunning(program.id))
-                        }
-                        TextField("启动参数，每行一项", text: $program.arguments, axis: .vertical)
-                            .lineLimit(2...4)
-                        HStack {
-                            TextField("工作目录（可选）", text: $program.directory)
-                            Button("选择…") { store.selectedProgramID = program.id; store.selectDirectory() }
-                        }
-                    }
-                    .padding(12)
-                    .background(store.selectedProgramID == program.id ? Color.accentColor.opacity(0.08) : Color.secondary.opacity(0.05), in: RoundedRectangle(cornerRadius: 8))
-                    .onTapGesture { store.selectedProgramID = program.id }
-                    .id(program.id)
-                }
+                Text("点击右上角的 ＋ 添加应用或可执行文件。").foregroundStyle(.secondary)
             }
-            Text("批量操作仅启动已勾选且尚未运行的程序。移除列表项不会结束进程。")
+            ForEach($store.config.programs) { $program in
+                LaunchCard(store: store, program: $program) {
+                    store.selectedProgramID = program.id
+                    argumentEditor = program
+                }.id(program.id)
+            }
+            Text("批量启动只运行已勾选且未启动的程序。移除卡片不会结束进程。")
                 .font(.caption).foregroundStyle(.secondary)
         }
     }
 
     private var processList: some View {
         let entries = store.config.target.listedProcesses
-        return VStack(alignment: .leading, spacing: 16) {
-            group {
-                HStack {
-                    Text("进程列表（\(entries.count)）").font(.headline)
-                    Spacer()
-                    Button("核对 PID") { store.confirmPID() }.disabled(entries.isEmpty)
-                    Button("保存并连接") { store.run() }
-                        .disabled(!canConnect).accessibilityIdentifier("run-target")
-                }
-                if entries.isEmpty {
-                    Text("点击右上角「添加进程」，选择运行中的进程或手动输入 PID。")
-                        .foregroundStyle(.secondary).padding(.vertical, 10)
-                }
-                ForEach(entries) { entry in
-                    let selected = store.config.target.pid == entry.pid
-                    HStack(spacing: 10) {
-                        Button { store.selectProcessEntry(entry.pid) } label: {
-                            HStack(spacing: 10) {
-                                Image(systemName: selected ? "checkmark.circle.fill" : "circle")
-                                    .foregroundStyle(selected ? Color.accentColor : .secondary)
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Text(entry.name.isEmpty ? "未命名进程" : entry.name)
-                                        .fontWeight(.medium).lineLimit(1).truncationMode(.middle)
-                                    Text("PID " + (entry.pid.isEmpty ? "未填写" : entry.pid) + (selected && store.hasVerifiedSelection ? " · 已核对" : " · 待核对"))
-                                        .font(.caption).foregroundStyle(.secondary)
-                                }
-                                Spacer(minLength: 0)
-                            }.contentShape(Rectangle())
-                        }.buttonStyle(.plain).help(entry.name)
-                        Button("编辑") { processEditor = ProcessEditorRequest(entry: entry) }
-                        Button("移除", role: .destructive) { store.removeProcessEntry(entry.pid) }
-                    }.padding(12)
-                        .background(selected ? Color.accentColor.opacity(0.09) : Color.secondary.opacity(0.05),
-                                    in: RoundedRectangle(cornerRadius: 8))
-                        .id(entry.pid)
-                }
-                Text("每次只连接选中的进程。切换条目或重新打开应用后，请重新核对 PID。移除条目不会断开连接或结束进程。")
-                    .font(.caption).foregroundStyle(.secondary)
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("进程列表").font(.headline)
+                Text(String(entries.count)).foregroundStyle(.secondary)
+                Spacer()
+                ProcessAction("checkmark.shield", "核对所选进程的 PID") { store.confirmPID() }
+                    .disabled(entries.isEmpty)
+                ProcessAction("link", "保存并连接所选进程", .primary) { store.run() }
+                    .disabled(!canConnect).accessibilityIdentifier("run-target")
             }
+            if entries.isEmpty {
+                Text("点击右上角的 ＋ 选择运行中的进程或输入 PID。").foregroundStyle(.secondary)
+            }
+            ForEach(entries) { entry in
+                ExistingProcessCard(store: store, entry: entry) {
+                    processEditor = ProcessEditorRequest(entry: entry)
+                }.id(entry.pid)
+            }
+            Text("切换条目或重新打开应用后，请重新核对 PID。移除卡片不会断开连接或结束进程。")
+                .font(.caption).foregroundStyle(.secondary).padding(.bottom, 6)
             group {
                 caption("已安装 frida 的 Python")
                 HStack {
                     TextField("Python 可执行文件路径", text: $store.config.target.python)
-                    Button("选择…") { store.selectPython() }
+                    ProcessAction("folder", "选择 Python 可执行文件") { store.selectPython() }
                 }
                 Text("附加模式使用 Frida。依赖缺失或系统拒绝连接时，具体原因会显示在运行日志中。")
                     .font(.caption).foregroundStyle(.secondary)
@@ -783,7 +738,6 @@ private struct ProcessEntryEditor: View {
     let original: ProcessEntry?
     @Environment(\.dismiss) private var dismiss
     @State private var pid = ""
-    @State private var name = ""
     @State private var query = ""
     @State private var failure: String?
 
@@ -799,20 +753,20 @@ private struct ProcessEntryEditor: View {
                 .foregroundStyle(.secondary)
             HStack {
                 TextField("按名称或 PID 搜索", text: $query)
-                Button("刷新") { store.refreshProcesses() }
+                ProcessAction("arrow.clockwise", "刷新进程列表") { store.refreshProcesses() }
             }
             let results = matches
             List(results) { process in
                 Button {
                     pid = String(process.id)
-                    name = process.name
                     failure = nil
                 } label: {
                     HStack {
                         Image(systemName: pid == String(process.id) ? "checkmark.circle.fill" : "circle")
                             .foregroundStyle(pid == String(process.id) ? Color.accentColor : .secondary)
                         Text(String(process.id)).monospacedDigit().frame(width: 66, alignment: .leading)
-                        Text(process.name).lineLimit(1).truncationMode(.middle)
+                        Text((process.name as NSString).lastPathComponent).lineLimit(1).truncationMode(.middle)
+                            .help(process.name)
                         Spacer(minLength: 0)
                     }.contentShape(Rectangle())
                 }.buttonStyle(.plain)
@@ -822,27 +776,27 @@ private struct ProcessEntryEditor: View {
             HStack {
                 Text("PID")
                 TextField("进程号", text: Binding(get: { pid }, set: { value in
-                    if pid != value { name = ""; failure = nil }
+                    if pid != value { failure = nil }
                     pid = value
                 })).frame(width: 100)
-                Text("显示名称")
-                TextField("留空自动读取", text: $name)
+                if let choice = store.processes.first(where: { String($0.id) == pid }) {
+                    Text((choice.name as NSString).lastPathComponent).foregroundStyle(.secondary).lineLimit(1)
+                }
             }
             if let failure { Text(failure).font(.callout).foregroundStyle(.red) }
             HStack {
                 Spacer()
-                Button("取消") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("取消") { dismiss() }.keyboardShortcut(.cancelAction).help("放弃本次编辑")
                 Button(original == nil ? "添加到列表" : "应用修改") {
                     do {
-                        try store.editProcessEntry(pid: pid, name: name, replacing: original?.pid)
+                        try store.editProcessEntry(pid: pid, replacing: original?.pid)
                         dismiss()
                     } catch { failure = error.localizedDescription }
-                }.keyboardShortcut(.defaultAction).disabled(pid.trimmingCharacters(in: .whitespaces).isEmpty)
+                }.keyboardShortcut(.defaultAction).help("核对并保存进程条目").disabled(pid.trimmingCharacters(in: .whitespaces).isEmpty)
             }
         }.padding(22).frame(width: 630, height: 470).textFieldStyle(.roundedBorder)
             .onAppear {
                 pid = original?.pid ?? ""
-                name = original?.name ?? ""
                 store.refreshProcesses()
             }
     }
@@ -895,6 +849,9 @@ struct RuleInspector: View {
                     detail("格式", field.summary)
                 } else {
                     detail("格式", "Mac数字,数字")
+                    Button("恢复默认机型 \(IdentityField.defaultModel)") {
+                        store.config.fields[index].value = IdentityField.defaultModel
+                    }.disabled(field.value == IdentityField.defaultModel)
                     Text("每个数字范围为 1–99。仅模拟格式，不保证对应已发布机型。").font(.caption).foregroundStyle(.secondary)
                 }
                 if let error = proposed.ruleError { Text(error).font(.caption).foregroundStyle(.red) }
@@ -1054,7 +1011,7 @@ private struct IdentityPage: View {
                 }
                 HStack(spacing: 8) {
                     Text("配置").font(.caption).foregroundStyle(.secondary)
-                    TextField("标识值", text: $store.config.fields[index].value)
+                    TextField("标识值", text: $store.config.fields[index].editorValue, prompt: Text(field.editorPlaceholder))
                         .font(.system(size: 12, design: .monospaced)).textFieldStyle(.roundedBorder)
                         .disabled(!field.enabled).accessibilityIdentifier("field-\(field.id)")
                 }

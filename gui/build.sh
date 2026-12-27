@@ -45,7 +45,7 @@ xcrun swiftc -swift-version 5 -import-objc-header "$GUI_DIR/../region_locale.h" 
   "$GUI_DIR/Model.swift" "$GUI_DIR/TerminalIntegration.swift" "$GUI_DIR/TerminalMain.swift" \
   -o "$ENGINE_DIR/dolos-run"
 xcrun swiftc -swift-version 5 -import-objc-header "$GUI_DIR/../region_locale.h" -O -target arm64-apple-macosx13.0 \
-  "$GUI_DIR/Model.swift" "$GUI_DIR/TerminalIntegration.swift" "$GUI_DIR/Controller.swift" "$GUI_DIR/App.swift" "$GUI_DIR/RegionDiagnostics.swift" "$GUI_DIR/RegionView.swift" "$GUI_DIR/SecurityView.swift" \
+  "$GUI_DIR/Model.swift" "$GUI_DIR/TerminalIntegration.swift" "$GUI_DIR/Controller.swift" "$GUI_DIR/App.swift" "$GUI_DIR/ProcessCards.swift" "$GUI_DIR/RegionDiagnostics.swift" "$GUI_DIR/RegionView.swift" "$GUI_DIR/SecurityView.swift" \
   -o "$APP_DIR/Contents/MacOS/DolosApp" \
   -framework SwiftUI -framework AppKit -framework UniformTypeIdentifiers
 cat > "$APP_DIR/Contents/Info.plist" <<'PLIST'
@@ -57,8 +57,8 @@ cat > "$APP_DIR/Contents/Info.plist" <<'PLIST'
 <key>CFBundleIdentifier</key><string>local.dolos.app</string>
 <key>CFBundleExecutable</key><string>DolosApp</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>2.0.1</string>
-<key>CFBundleVersion</key><string>6</string>
+<key>CFBundleShortVersionString</key><string>2.0.8</string>
+<key>CFBundleVersion</key><string>13</string>
 <key>LSMinimumSystemVersion</key><string>13.0</string>
 <key>NSHighResolutionCapable</key><true/>
 <key>CFBundleIconFile</key><string>dolos.icns</string>

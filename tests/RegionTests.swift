@@ -44,8 +44,8 @@ struct RegionTests {
         let cf = results.first { $0.id == "地区格式 · CoreFoundation" }
         try require(cf?.status == (gui.locale == "ja_JP" ? .verified : .mismatch), "CF 地区读取与诊断状态不一致")
         if let cf, cf.status == .mismatch { print("诊断发现 CFLocaleCopyCurrent 不一致：\(cf.detail)") }
-        try require(results.contains { $0.status == .unsupported } && results.contains { $0.status == .unchecked },
-                    "诊断缺少范围说明")
+        try require(results.count == 9 && results.allSatisfy { $0.status == .verified || $0.status == .mismatch },
+                    "统计中不应包含系统范围说明或未启用项")
         try require(!RegionReading.checks(region: config.region, reading: nil).contains { $0.status == .verified },
                     "未运行探针却标记已验证")
         config.region.languages = ["en-JP", "ja-JP"]
@@ -119,8 +119,60 @@ struct RegionTests {
         }
     }
 
+    static func checkDiagnostics() throws {
+        var region = RegionConfig()
+        region.enabled = true
+        region.presetID = "SG"
+        region.timezoneEnabled = true
+        region.localeEnabled = true
+        region.languagesEnabled = true
+        func fixture(cf: String? = "en_US", lc: String = "zh_SG.UTF-8") -> RegionReading {
+            RegionReading(locale: cf, preference: "zh_SG", languages: ["zh-Hans-SG", "en-SG"],
+                          timezone: "Asia/Singapore", tz: "Asia/Singapore", lang: "zh_SG.UTF-8",
+                          lcAll: lc, posixLocale: "", timestamp: 1700000000, offset: 28800)
+        }
+        let sg = RegionReading.checks(region: region, reading: fixture())
+        try require(sg.count == 9 && sg.filter { $0.status == .verified }.count == 7, "新加坡诊断计数错误")
+        try require(sg.contains { $0.status == .mismatch && $0.detail.contains("en_US") &&
+                    $0.explanation?.contains("zh_SG") == true }, "缺少 CF 与偏好值的对照")
+        try require(sg.contains { $0.id == "setlocale" && $0.status == .unsupported }, "未报告 POSIX 加载失败")
+        let missing = RegionReading.checks(region: region, reading: fixture(cf: nil, lc: "C"))
+        try require(missing.filter { $0.status == .unchecked }.count == 2 &&
+                    !missing.contains { $0.status == .unsupported }, "缺失值或 LC_ALL 不符被误判")
+        try require(RegionReading.checks(region: region, reading: nil).allSatisfy { $0.status == .unchecked },
+                    "未运行诊断时不能报告结果")
+        region.languagesEnabled = false
+        region.localeEnabled = false
+        let zone = RegionReading.checks(region: region, reading: fixture())
+        try require(zone.count == 3 && zone.allSatisfy { $0.status == .verified }, "未启用项进入统计")
+
+        let fm = FileManager.default
+        let dir = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: dir) }
+        let file = dir.appendingPathComponent("zone")
+        let link = dir.appendingPathComponent("localtime")
+        try Data("TZif".utf8).write(to: file)
+        try fm.createSymbolicLink(at: link, withDestinationURL: file)
+        try require(RegionReference.inspectZoneFile(file).contains("普通文件"), "普通文件识别错误")
+        try require(RegionReference.inspectZoneFile(link).contains("inode 一致"), "链接核对失败")
+        try Data("junk".utf8).write(to: file)
+        try require(RegionReference.inspectZoneFile(link).contains("未识别"), "错误的文件头被接受")
+        try fm.removeItem(at: file)
+        try require(RegionReference.inspectZoneFile(link).contains("读取失败"), "失效链接被接受")
+        let absent = RegionReference.read(engine: EnginePaths(directory: dir))
+        try require(absent.baseline == nil && absent.baselineError != nil, "空环境探针失败未标注")
+        let native = RegionReference.read(engine: engine)
+        try require(native.baseline?.lang == "" && native.baseline?.lcAll == "" &&
+                    native.baseline?.tz == "", "对照探针应使用空环境")
+        print("PASS  区域诊断计数、异常读数、关闭选项、文件与链接、空环境对照")
+        print("本机对照  \(native.baseline?.locale ?? "未返回")  \(native.zoneFile)")
+    }
+
     static func main() {
         do {
+            try checkDiagnostics()
+            if CommandLine.arguments.contains("--diagnostics-only") { return }
             try checkLaunches()
             try checkFiles()
         } catch {

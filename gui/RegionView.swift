@@ -45,11 +45,14 @@ struct RegionPage: View {
                             banner
                             if let preset {
                                 settings(preset)
-                                Text("更换地区会同步 Wi-Fi 预设，并保留自定义的时区和语言。关闭区域设置后恢复原来的无线选项。")
+                                Text("启用或切换地区时会同步 Wi-Fi 国家码、Locale 和信道，保留自定义时区和语言。关闭后恢复原来的无线选项。")
                                     .font(.caption).foregroundStyle(.secondary)
                             }
                         }.frame(maxWidth: .infinity)
                         VStack(alignment: .leading, spacing: 16) {
+                            if let preset {
+                                StorefrontCard(store: store, preset: preset)
+                            }
                             RegionDiagnosticPanel(region: region, enabled: store.config.enabled, engine: store.engine)
                             group {
                                 DisclosureGroup("区域标识说明") {
@@ -123,6 +126,7 @@ struct RegionPage: View {
                     GridRow { Text("产地"); Text(preset.countryOfOrigin) }
                     GridRow { Text("RegionCode"); Text(preset.regionCode) }
                     GridRow { Text("Wi-Fi 国家码"); Text(store.config.security.wifiCountry.isEmpty ? preset.id : store.config.security.wifiCountry) }
+                    GridRow { Text("Wi-Fi Locale"); Text(store.config.security.wifiLocale.isEmpty ? "未设置" : store.config.security.wifiLocale) }
                     GridRow { Text("5 GHz 信道 100–144"); Text(store.config.security.wifi5GHzExt ? "支持" : "不支持") }
                     GridRow { Text("6 GHz / Wi-Fi 6E"); Text(store.config.security.wifi6GHz ? "支持" : "不支持") }
                     GridRow { Text("预设 AppleLocale"); Text(preset.localeID) }
@@ -152,6 +156,48 @@ struct RegionPage: View {
                 Toggle(item.rawValue, isOn: enabled).labelsHidden().toggleStyle(.switch).controlSize(.small)
             }.padding(.vertical, 13)
         }.padding(.horizontal, 16)
+    }
+}
+
+private struct StorefrontCard: View {
+    @ObservedObject var store: StudioController
+    let preset: RegionPreset
+
+    private var enabled: Bool { store.config.enabled && store.config.region.enabled }
+    private var ready: Bool {
+        enabled && store.savedStorefrontCode != nil && store.savedStorefrontCode == preset.storefrontCountryCode
+    }
+
+    private var hint: String {
+        if !enabled { return "仅预览。开启总开关和区域设置后保存，即可同步测试配置。关闭时保留上次生成的文件。" }
+        if !ready { return "按 ⌘S 保存后，所选国家码会写入 StoreKit 测试配置。" }
+        return "在 Xcode 中引用此文件并重新运行测试应用。以后保存地区时，Dolos 会更新同一文件。"
+    }
+
+    var body: some View {
+        group {
+            Label("App Store 国家码", systemImage: "bag")
+                .font(.headline)
+            HStack {
+                Text(preset.flag + "  " + preset.name)
+                Spacer()
+                Text(preset.storefrontCountryCode ?? "未知")
+                    .font(.system(.body, design: .monospaced).weight(.semibold))
+                    .foregroundStyle(Color.accentColor)
+                    .padding(.horizontal, 10).padding(.vertical, 4)
+                    .background(Color.accentColor.opacity(0.10), in: Capsule())
+                    .textSelection(.enabled)
+                    .accessibilityIdentifier("storefront-preview-code")
+            }
+            Text(hint)
+                .font(.callout).fixedSize(horizontal: false, vertical: true)
+            Button { store.revealStoreKitConfiguration() } label: {
+                Label("在 Finder 中显示测试配置", systemImage: "folder")
+            }.disabled(!ready).accessibilityIdentifier("reveal-storekit-config")
+            Text("仅用于 Xcode 本地 StoreKit 测试，不更改 Apple 账户或其他应用的商店地区。")
+                .font(.caption).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
     }
 }
 
@@ -221,6 +267,7 @@ private struct RegionDiagnosticPanel: View {
     let enabled: Bool
     let engine: EnginePaths
     @State private var reading: RegionReading?
+    @State private var reference: RegionReference?
     @State private var error: String?
     @State private var request: UUID?
     @State private var checkedAt: Date?
@@ -239,7 +286,7 @@ private struct RegionDiagnosticPanel: View {
         switch state {
         case .verified: return Color(red: 0.07, green: 0.64, blue: 0.48)
         case .mismatch: return .orange
-        case .unsupported: return Color.secondary.opacity(0.42)
+        case .unsupported: return .purple
         case .unchecked: return .secondary
         }
     }
@@ -266,20 +313,25 @@ private struct RegionDiagnosticPanel: View {
                             }
                         }
                     }.accessibilityHidden(true)
-                    HStack {
-                        ForEach(order, id: \.rawValue) { state in
-                            Text("\(rows.filter { $0.status == state }.count) \(state.rawValue)").font(.caption)
-                        }
-                    }.foregroundStyle(.secondary)
+                    Text(order.compactMap { state -> String? in
+                        let count = rows.filter { $0.status == state }.count
+                        return count > 0 ? "\(count) \(state.rawValue)" : nil
+                    }.joined(separator: "  ·  ")).font(.caption).foregroundStyle(.secondary)
                 }
-                ForEach(rows.filter { $0.status == .mismatch }) { row in
+                ForEach(rows.filter { $0.status == .mismatch || $0.status == .unsupported }) { row in
+                    let color = tint(row.status)
                     VStack(alignment: .leading, spacing: 6) {
-                        Label(row.id + "不一致", systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+                        Label(row.id + " " + row.status.rawValue, systemImage: "exclamationmark.triangle")
+                            .font(.callout.weight(.medium)).foregroundStyle(color)
                         Text(row.detail).font(.system(.callout, design: .monospaced)).textSelection(.enabled)
-                    }.padding(13).frame(maxWidth: .infinity, alignment: .leading)
-                        .background(Color.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: 10))
+                        if let explanation = row.explanation {
+                            Text(explanation).font(.caption).foregroundStyle(.secondary)
+                        }
+                    }.fixedSize(horizontal: false, vertical: true)
+                        .padding(13).frame(maxWidth: .infinity, alignment: .leading)
+                        .background(color.opacity(0.09), in: RoundedRectangle(cornerRadius: 10))
                 }
-                ForEach(order.filter { $0 != .mismatch }, id: \.rawValue) { state in
+                ForEach([RegionCheck.Status.verified, .unchecked], id: \.rawValue) { state in
                     let matches = rows.filter { $0.status == state }
                     if !matches.isEmpty {
                         Divider()
@@ -293,7 +345,7 @@ private struct RegionDiagnosticPanel: View {
                         } label: {
                             HStack {
                                 Circle().fill(tint(state)).frame(width: 7, height: 7)
-                                Text(state.rawValue)
+                                Text(reading == nil ? "待检查" : state.rawValue)
                                 Spacer()
                                 Text("\(matches.count) 项").foregroundStyle(.secondary)
                             }
@@ -301,8 +353,23 @@ private struct RegionDiagnosticPanel: View {
                     }
                 }
             }
+            if let reference {
+                Divider()
+                DisclosureGroup("本机对照 · 不计入验证") {
+                    VStack(alignment: .leading, spacing: 12) {
+                        if let base = reference.baseline {
+                            detail("空环境启动 · 未应用草稿",
+                                   "CoreFoundation  \(base.locale ?? "未返回")\n时区  \(base.timezone ?? "未返回")\nPOSIX  \(base.posixLocale.isEmpty ? "加载失败" : base.posixLocale)")
+                        } else {
+                            detail("空环境启动失败", reference.baselineError ?? "无返回值")
+                        }
+                        detail("本机时区文件 · /etc/localtime", reference.zoneFile)
+                        detail("系统城市记录与偏好文件", "保留系统设置，不读取原始偏好文件。")
+                    }.padding(.top, 10).frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
             Divider()
-            Text("直接使用当前草稿，无需保存。结果仅代表本次内置探针。").font(.caption).foregroundStyle(.secondary)
+            Text("使用当前草稿，仅统计已开启的检查项。结果只代表本次内置探针。").font(.caption).foregroundStyle(.secondary)
         }.padding(18).studioCard()
             .onChange(of: region) { _ in reset() }
             .onChange(of: enabled) { _ in reset() }
@@ -314,12 +381,15 @@ private struct RegionDiagnosticPanel: View {
         request = id
         Task { @MainActor in
             let result = await Task.detached(priority: .userInitiated) { [region, engine] in
-                try RegionReading.run(region: region, engine: engine)
+                let reading = try RegionReading.run(region: region, engine: engine)
+                return (reading, RegionReference.read(engine: engine))
             }.result
             guard request == id else { return }
             request = nil
             switch result {
-            case .success(let value): reading = value; checkedAt = Date()
+            case .success(let value):
+                (reading, reference) = value
+                checkedAt = Date()
             case .failure(let failure): error = failure.localizedDescription
             }
         }
@@ -328,6 +398,7 @@ private struct RegionDiagnosticPanel: View {
     private func reset() {
         request = nil
         reading = nil
+        reference = nil
         checkedAt = nil
         error = nil
     }

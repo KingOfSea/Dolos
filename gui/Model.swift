@@ -51,6 +51,19 @@ struct IdentityField: Codable, Equatable, Identifiable {
     // 不参与比较，仅用于 UI 显示原值
     var realValue: String? = nil
 
+    static let defaultModel = "Mac15,7"
+
+    var editorPlaceholder: String { kind == .model ? Self.defaultModel : "标识值" }
+
+    // 机型关闭时仅显示占位符，保留之前编辑的值供再次启用。
+    var editorValue: String {
+        get { kind == .model && !enabled ? "" : value }
+        set {
+            guard enabled else { return }
+            value = newValue
+        }
+    }
+
     static func == (lhs: IdentityField, rhs: IdentityField) -> Bool {
         lhs.id == rhs.id && lhs.title == rhs.title && lhs.subtitle == rhs.subtitle &&
         lhs.kind == rhs.kind && lhs.enabled == rhs.enabled && lhs.value == rhs.value &&
@@ -288,9 +301,11 @@ struct LaunchProgram: Identifiable, Codable, Equatable {
     var autoStart = true
     var argumentList: [String] { arguments.components(separatedBy: .newlines).filter { !$0.isEmpty } }
     var displayName: String {
-        if !name.isEmpty { return name }
-        if program.isEmpty { return "尚未选择程序" }
-        return URL(fileURLWithPath: program).deletingPathExtension().lastPathComponent
+        guard !program.isEmpty else { return "尚未选择程序" }
+        let url = URL(fileURLWithPath: program)
+        guard url.pathExtension.lowercased() == "app" else { return url.lastPathComponent }
+        let title = FileManager.default.displayName(atPath: program)
+        return title.lowercased().hasSuffix(".app") ? String(title.dropLast(4)) : title
     }
 }
 
@@ -306,6 +321,35 @@ struct RegionPreset: Identifiable, Codable, Equatable {
     var timezoneID: String       /* "America/New_York", "Asia/Singapore" */
     var wifi5GHzExt: Bool        /* 该地区支持 5GHz 100–144 信道 */
     var wifi6GHz: Bool           /* 该地区支持 Wi-Fi 6E / 6GHz */
+
+    // StoreKit 使用 ISO 3166-1 alpha-3，与设备产地、无线设置和自定义语言无关。
+    private static let storefrontCodes = [
+        "US": "USA", "CN": "CHN", "SG": "SGP", "JP": "JPN",
+        "HK": "HKG", "KR": "KOR", "AU": "AUS", "GB": "GBR",
+        "DE": "DEU", "FR": "FRA", "CA": "CAN", "TW": "TWN"
+    ]
+    var storefrontCountryCode: String? { Self.storefrontCodes[id] }
+
+    func storeKitConfiguration() throws -> Data {
+        guard let code = storefrontCountryCode else { throw AppError.message("该地区没有 App Store 国家码。") }
+        let file: [String: Any] = [
+            "identifier": "74207252-8315-47C5-A1ED-A02C88D45129",
+            "version": ["major": 3, "minor": 0],
+            "settings": ["_storefront": code, "_locale": localeID],
+            "products": [], "nonRenewingSubscriptions": [], "subscriptionGroups": []
+        ]
+        return try JSONSerialization.data(withJSONObject: file, options: [.prettyPrinted, .sortedKeys])
+    }
+
+    // 临时分组仅用于 Dolos 预设，不代表驱动实测值。
+    var wifiLocale: String {
+        switch id {
+        case "US", "CA": return "FCC"
+        case "GB", "DE", "FR": return "ETSI"
+        case "CN", "SG", "JP", "HK", "KR", "AU", "TW": return "APAC"
+        default: return ""
+        }
+    }
 
     static let all: [RegionPreset] = [
         RegionPreset(id: "US", name: "美国", regionCode: "LL", regionInfo: "LL/A",
@@ -424,6 +468,8 @@ struct WiFiSettings: Codable, Equatable {
 
 struct SecurityConfig: Codable, Equatable {
     var wifiBeforeRegion: WiFiSettings?
+    // 旧配置可能已有无线快照，却没有 Locale 快照。空字符串也需要原样恢复。
+    var wifiLocaleBeforeRegion: String?
     var wifi: WiFiSettings {
         get { WiFiSettings(country: wifiCountry, extended5GHz: wifi5GHzExt, sixGHz: wifi6GHz) }
         set {
@@ -446,11 +492,12 @@ struct SecurityConfig: Codable, Equatable {
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         wifiBeforeRegion = try values.decodeIfPresent(WiFiSettings.self, forKey: .wifiBeforeRegion)
+        wifiLocaleBeforeRegion = try values.decodeIfPresent(String.self, forKey: .wifiLocaleBeforeRegion)
         spoofSIP = try values.decode(Bool.self, forKey: .spoofSIP)
         sipEnabled = try values.decode(Bool.self, forKey: .sipEnabled)
         mdmEmpty = try values.decode(Bool.self, forKey: .mdmEmpty)
         wifiCountry = try values.decode(String.self, forKey: .wifiCountry)
-        wifiLocale = try values.decode(String.self, forKey: .wifiLocale)
+        wifiLocale = try values.decodeIfPresent(String.self, forKey: .wifiLocale) ?? ""
         wifiPhyModes = try values.decode(String.self, forKey: .wifiPhyModes)
         wifi6GHz = try values.decode(Bool.self, forKey: .wifi6GHz)
         // Early v1 snapshots predate this switch. Do not infer it from the current preset.
@@ -593,7 +640,7 @@ struct AppConfiguration: Codable, Equatable {
             IdentityField(id: "serial", title: "设备序列号", subtitle: "IOPlatformSerialNumber", kind: .serial, rule: GenerationRule(length: 12, prefix: "C02")),
             IdentityField(id: "mlb", title: "主板序列号", subtitle: "mlb-serial-number", kind: .serial, enabled: false, rule: GenerationRule(length: 18)),
             IdentityField(id: "ecid", title: "芯片 ECID", subtitle: "unique-chip-id · unique-device-id · Provisioning UDID", kind: .ecid, enabled: false, rule: GenerationRule(length: 16, alphabet: .hex)),
-            IdentityField(id: "model", title: "设备机型", subtitle: "hw.model / hw.machine", kind: .model, enabled: false),
+            IdentityField(id: "model", title: "设备机型", subtitle: "hw.model / hw.machine", kind: .model, enabled: false, value: IdentityField.defaultModel),
             IdentityField(id: "hostname", title: "主机名", subtitle: "gethostname / kern.hostname", kind: .hostname, enabled: false, rule: GenerationRule(length: 12, prefix: "mac-", alphabet: .lowerDigits)),
             IdentityField(id: "disk", title: "磁盘 / 卷 UUID", subtitle: "全部 IOMedia 与卷 UUID", kind: .uuid, enabled: false),
             /* 网络接口 */
@@ -610,8 +657,12 @@ struct AppConfiguration: Codable, Equatable {
             IdentityField(id: "kbd", title: "键盘/触控板序列号", subtitle: "AppleDeviceManagementHIDEventService · SerialNumber", kind: .serial, enabled: false, rule: GenerationRule(length: 18, prefix: "FM7", suffix: "+ARMT", alphabet: .upperDigits)),
             IdentityField(id: "touchid", title: "Touch ID 序列号", subtitle: "AppleSandDollar · SerialNumber", kind: .serial, enabled: false, rule: GenerationRule(length: 32, alphabet: .lowerHex)),
         ]
-        for index in fields.indices { try fields[index].generate() }
-        return AppConfiguration(fields: fields, target: TargetConfiguration(program: probe, python: python), savedAt: Date())
+        for index in fields.indices where fields[index].value.isEmpty { try fields[index].generate() }
+        var config = AppConfiguration(fields: fields, target: TargetConfiguration(program: probe, python: python), savedAt: Date())
+        // 仅新建配置默认勾选两项。旧文件和地区预设各自保留原有信道设置。
+        config.security.wifi6GHz = true
+        config.security.wifi5GHzExt = true
+        return config
     }
     var fieldErrors: [String] {
         fields.filter(\.enabled).compactMap { field in field.valueError.map { field.title + "：" + $0 } }
@@ -624,6 +675,7 @@ struct AppConfiguration: Codable, Equatable {
         guard region.enabled != enabled else { return }
         if enabled {
             security.wifiBeforeRegion = security.wifi
+            security.wifiLocaleBeforeRegion = security.wifiLocale
             region.enabled = true
             selectRegion(region.presetID)
         } else {
@@ -635,6 +687,8 @@ struct AppConfiguration: Codable, Equatable {
                 if security.wifi5GHzExt == preset.wifi5GHzExt { security.wifi5GHzExt = false }
                 if security.wifi6GHz == preset.wifi6GHz { security.wifi6GHz = false }
             }
+            if let original = security.wifiLocaleBeforeRegion { security.wifiLocale = original }
+            security.wifiLocaleBeforeRegion = nil
             security.wifiBeforeRegion = nil
             region.enabled = false
         }
@@ -643,8 +697,15 @@ struct AppConfiguration: Codable, Equatable {
         guard let preset = RegionPreset.all.first(where: { $0.id == id }) else { return }
         region.presetID = id
         if region.enabled {
+            applyRegionWiFiLocale()
             security.wifi = WiFiSettings(country: id, extended5GHz: preset.wifi5GHzExt, sixGHz: preset.wifi6GHz)
         }
+    }
+    mutating func applyRegionWiFiLocale() {
+        guard let preset = activeRegionPreset else { return }
+        // 从旧版载入时，区域设置可能已经开启。首次覆盖前再补存原值。
+        if security.wifiLocaleBeforeRegion == nil { security.wifiLocaleBeforeRegion = security.wifiLocale }
+        security.wifiLocale = preset.wifiLocale
     }
     var usesEngine: Bool {
         enabled && (fields.contains(where: \.enabled) || activeRegionPreset != nil || !security.environment.isEmpty)
@@ -713,6 +774,22 @@ extension String {
 
 struct ConfigurationStore {
     let url: URL
+    var storeKitURL: URL { url.appendingPathExtension("storekit") }
+
+    func syncStoreKit(_ config: AppConfiguration) throws {
+        guard config.enabled, let preset = config.activeRegionPreset else { return }
+        let data = try preset.storeKitConfiguration()
+        if FileManager.default.fileExists(atPath: storeKitURL.path) {
+            let previous = try Data(contentsOf: storeKitURL)
+            if previous == data { return }
+            // Never overwrite a user-edited product catalog or an unrelated file.
+            guard try RegionPreset.all.contains(where: { try $0.storeKitConfiguration() == previous }) else {
+                throw AppError.message("同名文件已被编辑，请先将它移到其他位置。\n\(storeKitURL.path)")
+            }
+        }
+        try writePrivate(data, to: storeKitURL)
+    }
+
     static var standardURL: URL {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("dolos", isDirectory: true).appendingPathComponent("config.json")

@@ -218,6 +218,19 @@ final class StudioController: ObservableObject {
         }
     }
 
+    var savedStorefrontCode: String? {
+        guard loadFailure == nil, saved.enabled else { return nil }
+        return saved.activeRegionPreset?.storefrontCountryCode
+    }
+
+    func revealStoreKitConfiguration() {
+        guard savedStorefrontCode != nil else { return }
+        do {
+            try store.syncStoreKit(saved)
+            NSWorkspace.shared.activateFileViewerSelecting([store.storeKitURL])
+        } catch { self.error = "无法生成 StoreKit 测试配置。\n" + error.localizedDescription }
+    }
+
     func refreshTerminalBindings() {
         do { terminalBindings = try terminalIntegration.bindings() }
         catch { self.error = error.localizedDescription }
@@ -278,6 +291,9 @@ final class StudioController: ObservableObject {
         try store.commit(next, snapshot: snapshot ?? next)
         config = next
         saved = next
+        // The main configuration and history are already committed.
+        do { try store.syncStoreKit(next) }
+        catch { self.error = "主配置已保存，StoreKit 测试配置未更新。\n" + error.localizedDescription }
         refreshHistory()
     }
     @discardableResult func save() -> Bool {
@@ -345,16 +361,9 @@ final class StudioController: ObservableObject {
         config.programs.removeAll { $0.id == id }
         if selectedProgramID == id { selectedProgramID = config.programs.first?.id }
     }
-    func selectDirectory() {
-        let panel = NSOpenPanel()
-        panel.title = "选择工作目录"
-        panel.canChooseFiles = false
-        panel.canChooseDirectories = true
-        panel.allowsMultipleSelection = false
-        if panel.runModal() == .OK, let url = panel.url, let id = selectedProgramID,
-           let index = config.programs.firstIndex(where: { $0.id == id }) {
-            config.programs[index].directory = url.path
-        }
+    func programPID(_ id: UUID) -> Int32? {
+        guard let session = sessions[id], session.mode == .launch, session.process.isRunning else { return nil }
+        return session.process.processIdentifier
     }
     func isProgramRunning(_ id: UUID) -> Bool { sessions[id] != nil }
     func stopProgram(_ id: UUID) {
@@ -489,7 +498,7 @@ final class StudioController: ObservableObject {
     }
 
     // Validate before modifying the draft. Cancelling or a failed lookup leaves the list intact.
-    func editProcessEntry(pid input: String, name: String, replacing oldPID: String? = nil) throws {
+    func editProcessEntry(pid input: String, replacing oldPID: String? = nil) throws {
         guard let pid = Int32(input.trimmingCharacters(in: .whitespacesAndNewlines)), pid > 0,
               pid != getpid(), kill(pid, 0) == 0 else {
             throw AppError.message("PID 无效、已退出或没有访问权限。")
@@ -497,8 +506,7 @@ final class StudioController: ObservableObject {
         let key = String(pid)
         let identity = ps(["-p", key, "-o", "lstart=,comm="])
         guard !identity.isEmpty else { throw AppError.message("无法读取该进程，请刷新后重新选择。") }
-        let label = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        let entry = ProcessEntry(pid: key, name: label.isEmpty ? ps(["-p", key, "-o", "comm="]) : label)
+        let entry = ProcessEntry(pid: key, name: ps(["-p", key, "-o", "comm="]))
         if oldPID == nil, config.target.listedProcesses.contains(where: { $0.pid == key }) {
             selectProcessEntry(key)
             clearVerification()
@@ -514,7 +522,7 @@ final class StudioController: ObservableObject {
     func confirmPID() {
         clearVerification()
         do {
-            try editProcessEntry(pid: config.target.pid, name: config.target.processName, replacing: config.target.pid)
+            try editProcessEntry(pid: config.target.pid, replacing: config.target.pid)
         } catch { self.error = error.localizedDescription }
     }
     func run(probe: Bool = false) {

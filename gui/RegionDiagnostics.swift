@@ -4,12 +4,13 @@ struct RegionCheck: Identifiable {
     enum Status: String {
         case verified = "已验证"
         case unchecked = "未验证"
-        case unsupported = "不支持"
+        case unsupported = "加载失败"
         case mismatch = "不一致"
     }
     let id: String
     let status: Status
     let detail: String
+    var explanation: String? = nil
 }
 
 struct RegionReading: Decodable {
@@ -56,20 +57,21 @@ struct RegionReading: Decodable {
         config.region = region
         let expected = config.environment
         var rows = [RegionCheck]()
-        func compare(_ name: String, _ target: String?, _ value: String?) {
-            guard let target else {
-                rows.append(RegionCheck(id: name, status: .unchecked, detail: "未开启"))
-                return
-            }
+        func compare(_ name: String, _ target: String?, _ value: String?, explanation: String? = nil) {
+            guard let target else { return }
             guard reading != nil else {
                 rows.append(RegionCheck(id: name, status: .unchecked, detail: "预期 " + target))
+                return
+            }
+            guard let value, !value.isEmpty else {
+                rows.append(RegionCheck(id: name, status: .unchecked, detail: "探针未返回值，预期 " + target))
                 return
             }
             if value == target {
                 rows.append(RegionCheck(id: name, status: .verified, detail: target))
             } else {
-                let actual = value.flatMap { $0.isEmpty ? nil : $0 } ?? "无返回值"
-                rows.append(RegionCheck(id: name, status: .mismatch, detail: "预期 \(target)，实际 \(actual)"))
+                rows.append(RegionCheck(id: name, status: .mismatch, detail: "预期 \(target)，实际 \(value)",
+                                        explanation: explanation))
             }
         }
         // CoreFoundation canonicalizes UTC to GMT on macOS.
@@ -80,19 +82,61 @@ struct RegionReading: Decodable {
             let date = reading.map { Date(timeIntervalSince1970: TimeInterval($0.timestamp)) } ?? Date()
             compare("UTC 偏移（秒）", String(zone.secondsFromGMT(for: date)), reading.map { String($0.offset) })
         }
-        compare("地区格式 · CoreFoundation", expected["SPOOF_LOCALE"], reading?.locale)
+        let preference = reading?.preference.flatMap { $0.isEmpty ? nil : $0 } ?? "未返回"
+        compare("地区格式 · CoreFoundation", expected["SPOOF_LOCALE"], reading?.locale,
+                explanation: "AppleLocale 偏好值为 \(preference)。这里检查的是框架当前使用的地区，偏好值和 LANG 均不能代替这项读数。")
         compare("AppleLocale · 偏好", expected["SPOOF_LOCALE"], reading?.preference)
         compare("首选语言及顺序", expected["SPOOF_LANGUAGES"], reading?.languages?.joined(separator: ","))
         compare("LANG", expected["LANG"], reading?.lang)
         compare("LC_ALL", expected["LC_ALL"], reading?.lcAll)
-        if let locale = expected["LC_ALL"], reading?.lcAll == locale, reading?.posixLocale == "" {
-            rows.append(RegionCheck(id: "setlocale", status: .unsupported, detail: "本机无法加载 " + locale))
+        if let locale = expected["LC_ALL"], let reading, reading.posixLocale.isEmpty {
+            let applied = reading.lcAll == locale
+            rows.append(RegionCheck(id: "setlocale", status: applied ? .unsupported : .unchecked,
+                detail: applied ? "系统无法加载 \(locale)" : "LC_ALL 与预期不符，无法判断 \(locale) 是否可用",
+                explanation: applied ? "环境变量已传入，但系统未能启用该 POSIX 地区。此结果与 CoreFoundation 分开判断。" : nil))
         } else {
             compare("setlocale", expected["LC_ALL"], reading?.posixLocale)
         }
-        rows.append(RegionCheck(id: "时区文件、链接与 inode", status: .unchecked, detail: "由 make test-region 单独检查"))
-        rows.append(RegionCheck(id: "清空环境后启动的进程", status: .unchecked, detail: "不在本次探针范围内"))
-        rows.append(RegionCheck(id: "系统城市记录和原始偏好文件", status: .unsupported, detail: "保留系统值"))
         return rows
+    }
+}
+
+// Native, read-only observations. None of these values count as a test of the draft.
+struct RegionReference {
+    let baseline: RegionReading?
+    let baselineError: String?
+    let zoneFile: String
+
+    static func read(engine: EnginePaths) -> Self {
+        let plan = LaunchPlan(executable: engine.directory.appendingPathComponent("region_probe"),
+                              arguments: [], environment: [:], directory: engine.directory,
+                              input: nil, targetExecutable: nil)
+        let file = inspectZoneFile(URL(fileURLWithPath: "/etc/localtime"))
+        do {
+            return Self(baseline: try RegionReading.run(plan: plan), baselineError: nil, zoneFile: file)
+        } catch {
+            return Self(baseline: nil, baselineError: error.localizedDescription, zoneFile: file)
+        }
+    }
+
+    static func inspectZoneFile(_ url: URL) -> String {
+        do {
+            let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
+            let link = attributes[.type] as? FileAttributeType == .typeSymbolicLink
+            let file = try FileHandle(forReadingFrom: url)
+            defer { try? file.close() }
+            guard try file.read(upToCount: 4) == Data("TZif".utf8) else { return "未识别到 TZif 时区文件头" }
+            guard link else { return "TZif 文件可读，当前为普通文件" }
+            var opened = stat(), destination = stat()
+            guard fstat(file.fileDescriptor, &opened) == 0,
+                  stat(url.resolvingSymlinksInPath().path, &destination) == 0 else {
+                return "TZif 文件可读，无法核对链接目标"
+            }
+            return opened.st_dev == destination.st_dev && opened.st_ino == destination.st_ino
+                ? "TZif 文件可读，链接与目标的设备号和 inode 一致"
+                : "链接与目标的设备号或 inode 不一致"
+        } catch {
+            return "读取失败，\(error.localizedDescription)"
+        }
     }
 }
