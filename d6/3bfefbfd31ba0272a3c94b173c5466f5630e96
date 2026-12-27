@@ -1,0 +1,37 @@
+gui/Controller.swift
+  s_2ce1d5ab70bb61::t_3c77b752d2ffb9 221-233,294-296
+"docs/App Store 国家码检测方法与结果.md"
+  s_8bcbe3b5dca97a::t_90f0908976d5a5 3-71,73,86,105,109-110
+gui/ControllerTests.swift
+  s_2ce1d5ab70bb61::t_76c129f870820a 81,83-86,175-176,196-197,204,212,222,231-251
+gui/RegionView.swift
+  s_2ce1d5ab70bb61::t_f8ae684bf2b5ce 54,162-163,166-176,179,184,192-197
+gui/Model.swift
+  s_2ce1d5ab70bb61::t_aec1777ffb6f67 325-326,331-342,777-792
+gui/README.md
+  s_2ce1d5ab70bb61::t_ad0711cc090b27 37-39,43-44
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.9",
+  "base_commit_sha": "d63bfefbfd31ba0272a3c94b173c5466f5630e96",
+  "prompts": {},
+  "sessions": {
+    "s_2ce1d5ab70bb61": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2b774-b333-7c72-b670-57ccb7f6d0db",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "KingOfSea <kingofsea@users.noreply.github.com>"
+    },
+    "s_8bcbe3b5dca97a": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2b761-d421-7932-8bb7-37b58d17d7aa",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "KingOfSea <kingofsea@users.noreply.github.com>"
+    }
+  }
+}
