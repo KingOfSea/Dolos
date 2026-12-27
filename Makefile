@@ -1,7 +1,7 @@
 CC      ?= clang
 CFLAGS  ?= -O2 -Wall -Wextra -fno-omit-frame-pointer
 FRAMEWORKS = -framework IOKit -framework CoreFoundation
-OBJCFRAMEWORKS = -framework Foundation -framework CoreWLAN
+OBJCFRAMEWORKS = -framework Foundation -framework CoreWLAN -framework StoreKit
 
 # MDM/DEP 谓词在 ConfigurationProfiles（dyld 共享缓存）里，没有默认
 # 链接库；这里声明为「链接期动态解析」，注入未加载该框架的进程不会报缺失。
@@ -26,6 +26,10 @@ LIB     = libspoof.dylib
 BINS    = spoofwrap probe region_probe
 
 .PHONY: all clean test
+
+.PHONY: print-objc-undefined
+print-objc-undefined:
+	@printf '%s\n' '$(MDM_U)'
 
 all: $(LIB) $(BINS)
 
@@ -55,6 +59,14 @@ gui:
 
 gui-test: gui
 	bash gui/test.sh
+
+.PHONY: test-storefront
+test-storefront: gui
+	@if [ -x gui/.venv/bin/python3 ]; then \
+		gui/.venv/bin/python3 tests/test_storefront.py dist/Dolos.app/Contents/Resources/Engine; \
+	else \
+		python3 tests/test_storefront.py dist/Dolos.app/Contents/Resources/Engine; \
+	fi
 
 region_probe: tests/region_probe.c
 	$(CC) $(CFLAGS) -o $@ $< -framework CoreFoundation -framework SystemConfiguration

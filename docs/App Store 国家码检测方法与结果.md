@@ -1,17 +1,67 @@
 # App Store 国家码检测方法与结果
 
-**同一台 Mac 上，普通应用读到 `USA`，加载新加坡测试配置的应用读到 `SGP`，两者可以同时成立。** 判断结果前，先确认应用是否加载了 Xcode 的本地商店配置。
+普通应用、Dolos 注入进程和 Xcode 本地商店测试是三件不同的事。普通应用可以读到 `USA`，注入新加坡配置的进程可以读到 `SGP`，两者不矛盾。现在 Dolos 的新进程启动和已有进程附加都支持 StoreKit 1、StoreKit 2 国家码替换；本次实测的 12 个地区均通过。
 
-2026 年 12 月 27 日的记录来自 macOS 27.0.1（Apple Silicon）和 Xcode 27.1。下表区分三种查询和一套保存逻辑测试。
+2026 年 12 月 27 日的记录来自 macOS 27.0.1（Apple Silicon）和 Xcode 27.1。下表区分普通应用、Xcode 本地商店测试和配置保存逻辑。需要验证 Dolos 注入进程时，请看下一节。
 
 | 要确认的问题 | 方法 | 记录的结果 | 证据范围 |
 |---|---|---|---|
 | 普通应用当时读到哪个商店？ | 独立 macOS 应用，未加载本地测试配置 | StoreKit 2 返回 `USA`、`143441` | 该应用当时的商店读数，不能据此确定登录邮箱 |
 | 只用系统命令能查到什么？ | `defaults read` 读取当前用户的本地偏好 | `143441-19,42`，前六位与上述 ID 一致 | 缓存旁证，可能缺失或过期 |
 | Dolos 生成的配置在 Xcode 中是否生效？ | 独立测试进程加载各地区的 `.storekit` 文件 | 原测试记录中，12 个地区的会话与两个接口均符合预期 | 仅适用于加载文件的测试应用 |
-| Dolos 能否正确生成和保存文件？ | 运行仓库控制器测试 | 本次复核通过 137 项检查 | 包含非商店项目，未调用 StoreKit |
+| Dolos 能否正确生成和保存文件？ | 运行仓库控制器测试 | 本次复核通过 152 项检查 | 包含非商店项目，未调用 StoreKit |
 
-本次文档复核重新执行了缓存查询和控制器测试。普通应用的接口读数和 12 地区的 XCTest 结果沿用各自的历史记录，未重新运行这两组应用测试。
+本次文档复核重新执行了缓存查询和控制器测试。普通应用的接口读数和 12 地区的 XCTest 结果沿用各自的历史记录，未重新运行这两组应用测试。Dolos 注入进程的实测见下一节，它与这些历史记录分开统计。
+
+## Dolos 注入进程的商店国家码
+
+本次新增了独立于 `.storekit` 文件的进程注入功能。开启 Dolos 总开关和区域设置后，「进程与启动」、「终端自动应用」和「已有进程」附加模式会把 StoreKit 1、StoreKit 2 返回的国家码改为所选地区的三字母代码。未启用区域或没有注入的程序保持原值；Wi-Fi 国家码、自定义地区格式和语言不会改变商店国家码。
+
+这项功能只替换读取结果，不修改 Apple 账户、商店 ID、网络请求或真实商店内容。通过注入启动的新进程在启动时就生效；附加已有进程时，后续读取生效。已经读取并缓存商店信息的第三方程序仍应重新启动后复测。断开已有进程的 Dolos 连接会恢复本次 Frida 安装的读取函数，但不会结束目标进程。
+
+### 本次实测
+
+测试使用带 `Info.plist`、Bundle ID 和本地签名的临时 macOS 应用，**没有创建 `SKTestSession`，也没有加载 `.storekit` 文件**。启动模式逐个地区启动全新进程；附加模式先确认 StoreKit 1、2 已读到 `USA`，再附加新加坡配置。
+
+| 检查对象 | 方法 | 实际结果 |
+|---|---|---|
+| 未加载 Dolos 配置的普通应用 | 读取 `Storefront.current?.countryCode` 和 `SKPaymentQueue.default().storefront?.countryCode` | 两个接口均返回 `USA`，StoreKit 2 的 ID 为 `143441` |
+| 新进程启动注入 | 逐个地区使用 `spoofwrap --storefront-country` 启动独立应用，先读 StoreKit 2，等待 800 毫秒后读 StoreKit 1 | 下表 12 个地区的两个接口全部符合预期 |
+| 已有进程附加 | 对已读到 `USA` 的应用附加 `SPOOF_STOREFRONT_COUNTRY_CODE=SGP`，再次读取 | 两个接口均返回 `SGP`；断开连接后目标进程仍在运行 |
+| 不配置或配置非法值 | 不设置国家码，或使用超过三个大写字母的手动值 | 保留未注入时的原始读数 |
+| 配置生成 | 运行 `gui/ControllerTests.swift` | `PASS: 152 controller and persistence checks`；包含 12 个地区的注入值和独立 Wi-Fi、语言覆盖 |
+
+| 地区 | 预设 | 预期国家码 | 启动注入：StoreKit 2 | 启动注入：StoreKit 1 |
+|---|---|---|---|---|
+| 美国 | US | USA | USA | USA |
+| 中国大陆 | CN | CHN | CHN | CHN |
+| 新加坡 | SG | SGP | SGP | SGP |
+| 日本 | JP | JPN | JPN | JPN |
+| 香港 | HK | HKG | HKG | HKG |
+| 韩国 | KR | KOR | KOR | KOR |
+| 澳大利亚 | AU | AUS | AUS | AUS |
+| 英国 | GB | GBR | GBR | GBR |
+| 德国 | DE | DEU | DEU | DEU |
+| 法国 | FR | FRA | FRA | FRA |
+| 加拿大 | CA | CAN | CAN | CAN |
+| 台湾 | TW | TWN | TWN | TWN |
+
+### 如何复测注入进程
+
+在仓库根目录执行：
+
+```bash
+make test-storefront
+```
+
+命令会先重建应用，再用临时应用运行上述启动和附加测试。它需要本机已安装 Frida 的 `gui/.venv/bin/python3`，以及 Xcode Command Line Tools。成功时输出下面两行：
+
+```text
+PASS: launch StoreKit 1/2, 12 presets, fresh processes and unchanged baseline
+PASS: attach StoreKit 1/2 changed USA -> SGP; detach restored both original values
+```
+
+第二行的原始值是本机实际读数，不应硬编码成预期。应用初始读取可能为 `nil`，测试会等待商店信息。缺失值和任意接口不一致都会使测试失败，不能用预设补填。测试源码是 [storefront_probe.swift](../tests/storefront_probe.swift) 和 [test_storefront.py](../tests/test_storefront.py)。
 
 ## 普通应用的商店读数
 
@@ -154,7 +204,7 @@ final class StorefrontTests: XCTestCase {
 
 [控制器测试](../gui/ControllerTests.swift) 用临时配置检查 12 个预设的国家码和地区格式，也检查手动修改 Wi-Fi 国家码、自定义语言地区、关闭开关、载入历史草稿、恢复历史、保存失败和保护手动编辑的测试文件。这些检查能定位写入问题，无需启动 Xcode 测试应用。
 
-在仓库根目录运行以下命令。本次输出为 `PASS: 137 controller and persistence checks`，137 是整套控制器和持久化检查的总数，其中包含与商店无关的项目。
+在仓库根目录运行以下命令。本次输出为 `PASS: 152 controller and persistence checks`，151 是整套控制器和持久化检查的总数，其中包含与商店无关的项目。
 
 ```bash
 mkdir -p gui/build

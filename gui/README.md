@@ -30,6 +30,8 @@ Dolos 2.0 沿用 `~/Library/Application Support/dolos/config.json`、同目录�
 
 「区域与语言」中的 App Store 卡片随所选地区显示三字母国家码，例如新加坡为 `SGP`，日本为 `JPN`。Wi-Fi 国家码、自定义地区格式和首选语言不会改变商店国家码。
 
+开启总开关和区域设置后，通过「进程与启动」、「终端自动应用」启动的程序会读取所选地区的 StoreKit 国家码，「已有进程」附加模式也支持这一字段。关闭任一开关时保持商店原值。更换地区后应重新启动注入程序；已有进程需重新连接。未注入的程序及其子进程不受 Dolos 控制，仍可能返回真实国家码。
+
 1. 开启总开关和区域设置，选择地区，按 ⌘S。点击「在 Finder 中显示测试配置」定位配置文件旁的 `config.json.storekit`。自定义配置路径时，文件名为原配置文件名加 `.storekit`。
 2. 在 Xcode 中将此文件添加到自己的测试项目，选择引用原文件（Reference files in place），避免复制。在 **Product → Scheme → Edit Scheme → Run → Options → StoreKit Configuration** 中选中它。
 3. 重新启动测试应用，用 `await Storefront.current?.countryCode` 读取国家码。切换地区后保存，再停止并重新运行测试应用。运行中的 StoreKit 可能保留上次的读数。使用 `SKTestSession` 的测试如果曾手动设置商店，请先调用 `session.resetToDefaultState()` 恢复文件中的默认值。
@@ -38,7 +40,7 @@ Dolos 2.0 沿用 `~/Library/Application Support/dolos/config.json`、同目录�
 
 文件仅含本地测试所需的地区设置和空商品列表。保存当前配置或从历史记录「切换并保存」时，Dolos 会更新同一文件。若文件已经手动编辑，Dolos 会提示冲突并保留文件。关闭任一开关会暂停同步并保留上一次的文件。要停用测试商店，请在 Xcode 的 StoreKit Configuration 中选择 None。
 
-此功能仅影响使用该文件的 Xcode 本地测试，不查询或修改 Apple 账户，也不会改变其他应用或普通启动进程的 StoreKit 返回值。
+上述 `.storekit` 文件仅影响使用该文件的 Xcode 本地测试，不查询或修改 Apple 账户。它与 Dolos 的进程注入是两条独立路径：进程注入替换 StoreKit 1 / StoreKit 2 的国家码读取结果，但不会把实际商店 ID、账户或网络请求切换成所选地区。
 
 [App Store 国家码检测方法与结果](../docs/App%20Store%20国家码检测方法与结果.md) 记录了 12 个地区的 StoreKit 1 和 StoreKit 2 实测读数、XCTest 复测步骤及首次读取为空时的处理方法。
 
@@ -148,7 +150,7 @@ open "dist/Dolos.app"
 
 新进程启动不需要 Python 或 Frida。附加功能使用 gui/.venv/bin/python3；移动仓库或更换机器后，重新运行安装和构建脚本，或在界面中重新选择装有 Frida 的 Python。
 
-应用内置启动器、探针与两个引擎库。附加引擎在构建时从现有 spoof.c 生成，复用相同的字段转换逻辑，不修改原始 C 文件。附加配置只存放在库内，不修改目标进程环境变量。
+应用内置启动器、探针与两个引擎库。附加引擎在构建时从现有 `spoof.c` 和 `spoof_objc.m` 生成，复用相同的字段转换与 Objective-C 钩子，不修改原始文件。附加配置只存放在库内，不修改目标进程环境变量。
 
 ## 测试
 

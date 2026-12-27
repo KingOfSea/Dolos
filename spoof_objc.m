@@ -112,6 +112,7 @@ static id spoof_countryCode(id self, SEL _cmd) {
 static void swizzle(Class c, SEL sel, IMP imp, void **orig) {
     Method m = class_getInstanceMethod(c, sel);
     if (!m) return;
+    if (method_getImplementation(m) == imp) return;
     if (orig) *orig = (void *)method_getImplementation(m);
     method_setImplementation(m, imp);
 }
@@ -223,6 +224,81 @@ static void install_corewlan(void) {
     swizzle(c, @selector(supportedWLANChannels), (IMP)spoof_supportedWLANChannels, (void**)&orig_supportedWLANChannels);
     swizzle(c, @selector(hwSupportedWLANChannels), (IMP)spoof_hwSupportedWLANChannels, (void**)&orig_hwSupportedWLANChannels);
     swizzle(c, @selector(countryCode), (IMP)spoof_countryCode, (void**)&orig_countryCode);
+}
+
+static NSString *storefront_country_code(void) {
+    const char *value = getenv("SPOOF_STOREFRONT_COUNTRY_CODE");
+    /* StoreKit returns an ISO alpha-3 code. Reject other manual values instead
+     * of truncating the inline Swift String representation. */
+    if (!value) return nil;
+    size_t length = strlen(value);
+    if (length != 3) return nil;
+    for (size_t i = 0; i < length; ++i) {
+        if ((unsigned char)value[i] < 'A' || (unsigned char)value[i] > 'Z') return nil;
+    }
+    return [NSString stringWithUTF8String:value];
+}
+
+/* StoreKit's Swift bridge does not call the Objective-C getter. Interpose its
+ * exported getter for new processes. Frida attaches the same exported hook;
+ * SKPaymentQueue uses the Objective-C model getter below. */
+struct spoof_swift_string { void *units; uintptr_t flags; };
+__attribute__((visibility("default")))
+struct spoof_swift_string (*orig_storefront_swift_country_code)(id self) = NULL;
+extern struct spoof_swift_string SKStorefrontSwiftCountryCode(id self) __asm("_$s8StoreKit10StorefrontV11countryCodeSSvg");
+__attribute__((visibility("default")))
+struct spoof_swift_string spoof_storefront_swift_country_code(id self) {
+    NSString *value = storefront_country_code();
+    if (env_on("SPOOF_VERBOSE")) fprintf(stderr, "[spoof] StoreKit Swift 国家码 -> %s\n",
+                                        value ? [value UTF8String] : "original");
+    if (!value) return orig_storefront_swift_country_code ?
+        orig_storefront_swift_country_code(self) : SKStorefrontSwiftCountryCode(self);
+    const char *code = [value UTF8String];
+    /* StoreKit returns an ISO alpha-3 code: an ASCII small Swift String. */
+    size_t length = strlen(code);
+    struct spoof_swift_string output = {0};
+    memcpy(&output.units, code, length);
+    output.flags = 0xe000000000000000ULL | (uint64_t)length << 56;
+    return output;
+}
+
+#define SPOOF_OBJC_INTERPOSE(_replacement, _replacee) \
+    __attribute__((used)) static const struct { const void *replacement; const void *replacee; } \
+    _interpose_objc_##_replacement __attribute__((section("__DATA,__interpose"))) = { \
+    (const void *)&_replacement, (const void *)&_replacee \
+    };
+SPOOF_OBJC_INTERPOSE(spoof_storefront_swift_country_code, SKStorefrontSwiftCountryCode)
+
+static id (*orig_storefront_country_code)(id, SEL);
+static id spoof_storefront_country_code(id self, SEL _cmd) {
+    NSString *code = storefront_country_code();
+    return code ? code : (orig_storefront_country_code ? orig_storefront_country_code(self, _cmd) : nil);
+}
+
+void spoof_install_storefront(void) {
+    if (!storefront_country_code()) return;
+    Method existing = class_getInstanceMethod(NSClassFromString(@"SKStorefront"), @selector(countryCode));
+    if (existing && method_getImplementation(existing) == (IMP)spoof_storefront_country_code) return;
+    if (env_on("SPOOF_VERBOSE")) fprintf(stderr, "[spoof] StoreKit 国家码钩子已安装\n");
+    const char *path = "/System/Library/Frameworks/StoreKit.framework/StoreKit";
+    if (!dlopen(path, RTLD_NOW | RTLD_GLOBAL)) return;
+    Class storefront = NSClassFromString(@"SKStorefront");
+    if (!storefront) return;
+    swizzle(storefront, @selector(countryCode), (IMP)spoof_storefront_country_code,
+            (void **)&orig_storefront_country_code);
+}
+
+__attribute__((visibility("default")))
+void spoof_uninstall_storefront(void) {
+    Class storefront = NSClassFromString(@"SKStorefront");
+    if (!storefront) return;
+    Method method = class_getInstanceMethod(storefront, @selector(countryCode));
+    if (method && orig_storefront_country_code &&
+        method_getImplementation(method) == (IMP)spoof_storefront_country_code) {
+        method_setImplementation(method, (IMP)orig_storefront_country_code);
+    }
+    orig_storefront_country_code = NULL;
+    orig_storefront_swift_country_code = NULL;
 }
 
 /* ---- MDM 相关：真正落地的屏蔽路径 ----
@@ -352,6 +428,7 @@ static void install_mdm(void) {
 
 __attribute__((constructor)) static void spoof_objc_init(void) {
     install_corewlan();
+    spoof_install_storefront();
     install_timezone_paths();
     install_localization();
     install_mdm();

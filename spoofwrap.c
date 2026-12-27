@@ -87,6 +87,7 @@ static void usage(void)
         "  区域标识:\n"
         "  --region-info CODE      伪造销售地区代码（如 CH/A）\n"
         "  --country-of-origin CODE 伪造产地代码（如 CHN）\n"
+        "  --storefront-country CODE 伪造 App Store 国家码（如 CHN、USA）\n"
         "  --model-number NUM      伪造销售型号（如 MRW13）\n"
         "  --regulatory-model NUM  伪造监管型号（如 A2991）\n"
         "  --product-description \"...\" 伪造产品描述\n"
@@ -154,7 +155,7 @@ int main(int argc, char **argv)
     const char *coverglass_serial = NULL, *panel_serial = NULL;
     const char *als_serial = NULL, *kbd_serial = NULL, *touchid_serial = NULL;
     /* 区域选项 */
-    const char *region_info = NULL, *country_of_origin = NULL;
+    const char *region_info = NULL, *country_of_origin = NULL, *storefront_country = NULL;
     const char *model_number = NULL, *regulatory_model = NULL;
     const char *product_description = NULL;
     const char *timezone = NULL, *locale = NULL, *languages = NULL;
@@ -244,6 +245,9 @@ int main(int argc, char **argv)
         } else if (strcmp(a, "--country-of-origin") == 0) {
             if (++i >= argc) die("--country-of-origin 缺少参数");
             country_of_origin = argv[i];
+        } else if (strcmp(a, "--storefront-country") == 0) {
+            if (++i >= argc) die("--storefront-country 缺少参数");
+            storefront_country = argv[i];
         } else if (strcmp(a, "--model-number") == 0) {
             if (++i >= argc) die("--model-number 缺少参数");
             model_number = argv[i];
@@ -327,6 +331,7 @@ int main(int argc, char **argv)
     /* 区域环境变量 */
     if (region_info && setenv("SPOOF_REGION_INFO", region_info, 1) != 0) die("setenv 失败");
     if (country_of_origin && setenv("SPOOF_COUNTRY_OF_ORIGIN", country_of_origin, 1) != 0) die("setenv 失败");
+    if (storefront_country && setenv("SPOOF_STOREFRONT_COUNTRY_CODE", storefront_country, 1) != 0) die("setenv 失败");
     if (model_number && setenv("SPOOF_MODEL_NUMBER", model_number, 1) != 0) die("setenv 失败");
     if (regulatory_model && setenv("SPOOF_REGULATORY_MODEL", regulatory_model, 1) != 0) die("setenv 失败");
     if (product_description && setenv("SPOOF_PRODUCT_DESCRIPTION", product_description, 1) != 0) die("setenv 失败");

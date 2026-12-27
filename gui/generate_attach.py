@@ -6,6 +6,7 @@ import sys
 
 source = pathlib.Path(sys.argv[1]).read_text()
 output = pathlib.Path(sys.argv[2])
+objc_output = output.with_name("attach_objc.m")
 # Interposed functions are static in the launch build. Keep the same symbols
 # in the attach library even when its original-function pointers start NULL;
 # the runtime supplies those pointers after resolving optional private APIs.
@@ -21,10 +22,11 @@ if count != 1:
 source = re.sub(r"^DYLD_INTERPOSE\(.*$", "", source, flags=re.M)
 prefix = [
     "#include <stdarg.h>",
-    "static const char *gui_getenv(const char *key);",
+    "const char *gui_getenv(const char *key);",
     "#define getenv gui_getenv",
-    "static int gui_fprintf(FILE *stream, const char *format, ...);",
+    "int gui_fprintf(FILE *stream, const char *format, ...);",
     "#define fprintf gui_fprintf",
+    "extern void spoof_install_storefront(void) __attribute__((weak_import));",
 ]
 for replacement, original in pairs:
     prefix += [
@@ -38,7 +40,7 @@ source += r"""
 static struct { char *key; char *value; } gui_values[64];
 static int gui_count;
 void (*gui_log_callback)(const char *) = NULL;
-static int gui_fprintf(FILE *stream, const char *format, ...) {
+int gui_fprintf(FILE *stream, const char *format, ...) {
     (void)stream;
     char buffer[2048];
     va_list args;
@@ -48,7 +50,7 @@ static int gui_fprintf(FILE *stream, const char *format, ...) {
     if (gui_log_callback) gui_log_callback(buffer);
     return length;
 }
-static const char *gui_getenv(const char *key) {
+const char *gui_getenv(const char *key) {
     for (int i = 0; i < gui_count; ++i)
         if (strcmp(gui_values[i].key, key) == 0) return gui_values[i].value;
     return NULL;
@@ -71,7 +73,13 @@ int gui_set_value(const char *key, const char *value) {
 void gui_initialize(void) {
     spoof_init();
     load_cfg();
+    /* Module.load runs before attach.js supplies the private configuration.
+     * Install Objective-C hooks only after gui_getenv has the selected region. */
+    if (spoof_install_storefront) spoof_install_storefront();
 }
 """
 output.write_text(source)
 output.with_suffix(".json").write_text(json.dumps(pairs))
+objc_source = (output.parent.parent.parent / "spoof_objc.m").read_text()
+objc_source = '#define getenv gui_getenv\n#define fprintf gui_fprintf\n' + objc_source
+objc_output.write_text(objc_source)

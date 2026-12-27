@@ -11,8 +11,8 @@ mkdir -p "$APP_DIR/Contents/Resources/RegionArt"
 cp "$GUI_DIR"/RegionArt/*.jpg "$APP_DIR/Contents/Resources/RegionArt/"
 python3 "$GUI_DIR/generate_attach.py" "$PROJECT_DIR/spoof.c" "$BUILD_DIR/attach_engine.c"
 xcrun clang -O2 -Wall -Wextra -arch arm64 -arch arm64e -fPIC -dynamiclib \
-  "$BUILD_DIR/attach_engine.c" -o "$ENGINE_DIR/libspoof-attach.dylib" \
-  -framework IOKit -framework CoreFoundation
+  "$BUILD_DIR/attach_engine.c" "$BUILD_DIR/attach_objc.m" -o "$ENGINE_DIR/libspoof-attach.dylib" \
+  -framework IOKit -framework CoreFoundation -framework Foundation -framework CoreWLAN -framework StoreKit $(make -s -C "$PROJECT_DIR" print-objc-undefined)
 cp "$PROJECT_DIR/spoofwrap" "$PROJECT_DIR/libspoof.dylib" "$PROJECT_DIR/probe" "$PROJECT_DIR/region_probe" "$ENGINE_DIR/"
 cp "$GUI_DIR/attach.js" "$GUI_DIR/attach_driver.py" "$BUILD_DIR/attach_engine.json" "$ENGINE_DIR/"
 

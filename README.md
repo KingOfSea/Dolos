@@ -72,7 +72,9 @@ bash gui/build.sh               # 构建引擎 + GUI，输出到 dist/Dolos.app
 bash gui/setup-frida.sh         # 在 gui/.venv 中安装 frida
 ```
 
-应用内置启动器、探针与两个引擎库。附加引擎在构建时从 `spoof.c` 自动生成，不修改原始 C 文件。运行限制详见 [GUI 说明](gui/README.md#运行限制)。
+应用内置启动器、探针与两个引擎库。附加引擎在构建时从 `spoof.c` 和 `spoof_objc.m` 自动生成，不修改原始文件。运行限制详见 [GUI 说明](gui/README.md#运行限制)。
+
+区域设置还决定注入进程通过 StoreKit 1、StoreKit 2 读到的三字母 App Store 国家码。它只替换目标进程的读取结果，不更改 Apple 账户、商店 ID 或网络请求。12 个地区的启动与附加实测见 [App Store 国家码检测方法与结果](docs/App%20Store%20国家码检测方法与结果.md)，复测命令为 `make test-storefront`。
 
 ## 区域诊断与回归
 
@@ -106,6 +108,7 @@ bash gui/setup-frida.sh         # 在 gui/.venv 中安装 frida
 | `--timezone ID` | `SPOOF_TIMEZONE`、`TZ` | 目标进程的 IANA 时区 |
 | `--locale ID` | `SPOOF_LOCALE`、`LANG`、`LC_ALL` | 地区格式和 POSIX 地区 |
 | `--languages LIST` | `SPOOF_LANGUAGES` | 逗号分隔的有序语言列表。未指定 `--locale` 时按首项设置 `LANG` 和 `LC_ALL` |
+| `--storefront-country CODE` | `SPOOF_STOREFRONT_COUNTRY_CODE` | StoreKit 1 / 2 的三字母 App Store 国家码（如 `SGP`）。GUI 随启用地区自动设置 |
 | `-v` | `SPOOF_VERBOSE=1` | 每次改写打到 stderr |
 
 ## hook 覆盖范围
@@ -125,6 +128,7 @@ bash gui/setup-frida.sh         # 在 gui/.venv 中安装 frida
 | `gethostname` | 主机名 |
 | `getattrlist(ATTR_VOL_UUID)` | 卷/分区 UUID |
 | `CFPreferencesCopyValue / CopyMultiple` 及对应容器变体 | `AppleLocale`、`AppleLanguages` 的单键与枚举读取；不写入用户偏好 |
+| `StoreKit.Storefront.countryCode`、`SKStorefront.countryCode` | 所选地区的三字母商店国家码；不替换商店 ID、账户或网络请求 |
 | `readlink / readlinkat / realpath` | `/etc/localtime` 的目标 zoneinfo 路径 |
 | `open / fopen / stat / fstatat / access` 及已覆盖变体 | `/etc/localtime` 的只读 TZif 内容与元数据；修改型打开返回 `EROFS`，不碰系统文件 |
 | `tzset()` | 清除 `TZ` 后仍使用虚拟 localtime，避免回退真实时区 |

@@ -407,6 +407,7 @@ struct RegionPreset: Identifiable, Codable, Equatable {
         return [
             "SPOOF_REGION_INFO": regionInfo,
             "SPOOF_COUNTRY_OF_ORIGIN": countryOfOrigin,
+            "SPOOF_STOREFRONT_COUNTRY_CODE": countryOfOrigin,
             "SPOOF_WIFI_COUNTRY_CODE": id,
         ]
     }
@@ -918,7 +919,7 @@ struct LaunchPlan {
         let target = config.target
         var environment = cleanEnvironment
         if target.mode == .attach {
-            guard config.canVerify else { throw AppError.message("连接已有进程需要打开总开关并启用设备标识。") }
+            guard config.usesEngine else { throw AppError.message("连接已有进程需要打开总开关并启用至少一项注入设置。") }
             guard let pid = attachingPID ?? Int32(target.pid), pid > 0, pid != getpid(), kill(pid, 0) == 0 else { throw AppError.message("目标 PID 无效、已退出，或当前用户无权访问。请重新选择进程。") }
             let python = try resolveProgram(target.python)
             guard FileManager.default.fileExists(atPath: engine.attachLibrary.path) else { throw AppError.message("缺少附加引擎，请重新构建应用。") }

@@ -1,11 +1,13 @@
 'use strict';
 let installed = [];
+let attachedLibrary = null;
 let logCallback = null;
 let logStorage = null;
 rpc.exports = {
     configure(libraryPath, configuration, pairs) {
         if (installed.length) throw new Error('Already attached');
         const library = Module.load(libraryPath);
+        attachedLibrary = library;
         logCallback = new NativeCallback(message => send({type: 'log', text: message.readUtf8String()}), 'void', ['pointer']);
         logStorage = library.getExportByName('gui_log_callback');
         logStorage.writePointer(logCallback);
@@ -37,6 +39,19 @@ rpc.exports = {
             if (!setValue(Memory.allocUtf8String(key), Memory.allocUtf8String(value))) throw new Error('Configuration allocation failed');
         }
         initialize();
+        const swiftGetter = Module.findGlobalExportByName('$s8StoreKit10StorefrontV11countryCodeSSvg');
+        if (swiftGetter) {
+            const replacement = library.getExportByName('spoof_storefront_swift_country_code');
+            try {
+                const original = Interceptor.replaceFast(swiftGetter, replacement);
+                library.getExportByName('orig_storefront_swift_country_code').writePointer(original);
+                installed.push(swiftGetter);
+            } catch (fastError) {
+                Interceptor.replace(swiftGetter, replacement);
+                library.getExportByName('orig_storefront_swift_country_code').writePointer(swiftGetter);
+                installed.push(swiftGetter);
+            }
+        }
         for (const item of targets) {
             try {
                 const original = Interceptor.replaceFast(item.target, item.replacement);
@@ -53,10 +68,13 @@ rpc.exports = {
         return targets.length;
     },
     detach() {
+        const uninstall = attachedLibrary.getExportByName('spoof_uninstall_storefront');
+        new NativeFunction(uninstall, 'void', [])();
         for (const address of installed.reverse()) Interceptor.revert(address);
         installed = [];
         Interceptor.flush();
         if (logStorage) logStorage.writePointer(ptr(0));
         logCallback = null;
+        attachedLibrary = null;
     }
 };

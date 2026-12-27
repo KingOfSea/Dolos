@@ -80,6 +80,8 @@ struct ControllerTests {
             config.selectRegion(preset.id)
             try check(config.activeRegionPreset?.storefrontCountryCode == expectedStoreCodes[preset.id],
                       "storefront preview follows selection " + preset.id)
+            try check(config.environment["SPOOF_STOREFRONT_COUNTRY_CODE"] == expectedStoreCodes[preset.id],
+                      "injected storefront follows selection " + preset.id)
             let file = try JSONSerialization.jsonObject(with: preset.storeKitConfiguration()) as? [String: Any]
             let settings = file?["settings"] as? [String: String]
             try check(settings?["_storefront"] == expectedStoreCodes[preset.id] && settings?["_locale"] == preset.localeID,
@@ -87,6 +89,22 @@ struct ControllerTests {
             try check(config.security.wifiCountry == preset.id && config.security.wifiLocale == locales[preset.id],
                       "Wi-Fi preset " + preset.id)
         }
+        config.security.wifiCountry = "ZZ"
+        config.region.localeEnabled = true
+        config.region.localeID = "en_US"
+        config.region.languagesEnabled = true
+        config.region.languages = ["en-US"]
+        try check(config.environment["SPOOF_STOREFRONT_COUNTRY_CODE"] == "TWN" &&
+                  config.environment["SPOOF_WIFI_COUNTRY_CODE"] == "ZZ",
+                  "storefront follows selection rather than Wi-Fi or language overrides")
+        config.setRegionEnabled(false)
+        try check(config.environment["SPOOF_STOREFRONT_COUNTRY_CODE"] == nil,
+                  "disabled region leaves the real storefront untouched")
+        var masterOff = config
+        masterOff.enabled = false
+        try check(masterOff.environment["SPOOF_STOREFRONT_COUNTRY_CODE"] == nil,
+                  "disabled master switch leaves the real storefront untouched")
+        config.setRegionEnabled(true)
         config.setRegionEnabled(false)
         try check(config.security == initial.security, "restore empty Locale and clear backups")
 

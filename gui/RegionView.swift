@@ -170,8 +170,8 @@ private struct StorefrontCard: View {
 
     private var hint: String {
         if !enabled { return "仅预览。开启总开关和区域设置后保存，即可同步测试配置。关闭时保留上次生成的文件。" }
-        if !ready { return "按 ⌘S 保存后，所选国家码会写入 StoreKit 测试配置。" }
-        return "在 Xcode 中引用此文件并重新运行测试应用。以后保存地区时，Dolos 会更新同一文件。"
+        if !ready { return "按 ⌘S 保存后，所选国家码会应用到注入进程，并写入 StoreKit 测试配置。" }
+        return "重新启动注入程序后生效；已有进程请重新连接。Xcode 测试也可引用同一文件。"
     }
 
     var body: some View {
@@ -194,7 +194,7 @@ private struct StorefrontCard: View {
             Button { store.revealStoreKitConfiguration() } label: {
                 Label("在 Finder 中显示测试配置", systemImage: "folder")
             }.disabled(!ready).accessibilityIdentifier("reveal-storekit-config")
-            Text("仅用于 Xcode 本地 StoreKit 测试，不更改 Apple 账户或其他应用的商店地区。")
+            Text("只替换 Dolos 注入进程的 StoreKit 国家码，不更改 Apple 账户或未注入程序。")
                 .font(.caption).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
         }

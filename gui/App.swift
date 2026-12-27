@@ -503,7 +503,7 @@ struct StudioView: View {
         }.onAppear { store.refreshTerminalBindings() }
     }
     private var canConnect: Bool {
-        store.hasVerifiedSelection && !store.running && store.loadFailure == nil && store.config.canVerify
+        store.hasVerifiedSelection && !store.running && store.loadFailure == nil && store.config.usesEngine
     }
 
     private var addingProgram: Bool { store.config.target.mode == .launch }
