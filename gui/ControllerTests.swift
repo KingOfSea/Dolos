@@ -82,7 +82,7 @@ struct ControllerTests {
                       "storefront preview follows selection " + preset.id)
             try check(config.environment["SPOOF_STOREFRONT_COUNTRY_CODE"] == expectedStoreCodes[preset.id],
                       "injected storefront follows selection " + preset.id)
-            let file = try JSONSerialization.jsonObject(with: preset.storeKitConfiguration()) as? [String: Any]
+            let file = try JSONSerialization.jsonObject(with: config.storeKit!.exportedData()) as? [String: Any]
             let settings = file?["settings"] as? [String: String]
             try check(settings?["_storefront"] == expectedStoreCodes[preset.id] && settings?["_locale"] == preset.localeID,
                       "StoreKit test settings follow selection " + preset.id)
@@ -131,6 +131,113 @@ struct ControllerTests {
         }
     }
 
+    static func testTerminalUpgrade(root: URL, config: URL) throws {
+        let fm = FileManager.default
+        let terminal = TerminalIntegration(root: root.appendingPathComponent("Terminal"), rc: root.appendingPathComponent(".zshrc"))
+        let engine = EnginePaths(directory: root.appendingPathComponent("Engine"))
+        let model = StudioController(engine: engine, configURL: config, terminalIntegration: terminal, readOriginalsOnOpen: false)
+        model.syncTerminalRuntimeOnLaunch()
+        try check(model.error == nil && !fm.fileExists(atPath: terminal.root.path), "unregistered launch does nothing")
+        try fm.createDirectory(at: terminal.root, withIntermediateDirectories: true)
+        try fm.createDirectory(at: engine.directory, withIntermediateDirectories: true)
+        try Data("[]".utf8).write(to: terminal.manifest)
+        model.syncTerminalRuntimeOnLaunch()
+        try check(model.error == nil && !fm.fileExists(atPath: terminal.runner.path), "empty bindings need no engine")
+
+        let binding = TerminalBinding(name: "example", program: "/usr/bin/true", config: config.path)
+        try JSONEncoder().encode([binding]).write(to: terminal.manifest)
+        try Data("# existing shell".utf8).write(to: terminal.rc)
+        try Data("# existing commands".utf8).write(to: terminal.script)
+        let protected = [config, terminal.manifest, terminal.rc, terminal.script]
+        let before = try protected.map { try Data(contentsOf: $0) }
+        let files = TerminalIntegration.runtimeFiles
+        let installed = files.map { terminal.root.appendingPathComponent($0) }
+        let old = Data("previous build".utf8)
+        try old.write(to: installed[0])
+        try old.write(to: terminal.runner)
+        for file in files.dropLast() {
+            let resource = engine.directory.appendingPathComponent(file)
+            try fm.createDirectory(at: resource.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data(file.utf8).write(to: resource)
+        }
+        model.syncTerminalRuntimeOnLaunch()
+        try check(try model.error != nil && Data(contentsOf: installed[0]) == old &&
+                  !fm.fileExists(atPath: installed[1].path), "incomplete bundle leaves old runtime intact")
+        model.error = nil
+        try Data("dolos-run".utf8).write(to: engine.directory.appendingPathComponent("dolos-run"))
+        model.syncTerminalRuntimeOnLaunch()
+        try check(model.error == nil && model.message.contains("终端组件已更新"), "upgrade reported")
+        for (file, url) in zip(files, installed) {
+            try check(try Data(contentsOf: url) == Data(file.utf8) && fm.attributesOfItem(atPath: url.path)[.posixPermissions] as? Int == TerminalIntegration.runtimeMode(file), "sync \(file)")
+        }
+        func fileIDs() throws -> [NSNumber] {
+            try installed.map {
+                guard let id = try fm.attributesOfItem(atPath: $0.path)[.systemFileNumber] as? NSNumber else {
+                    throw AppError.message("missing file number")
+                }
+                return id
+            }
+        }
+        let ids = try fileIDs()
+        try check(try !terminal.refreshEngine(engine: engine, onLaunch: true) && fileIDs() == ids, "relaunch skips unchanged files")
+        try check(try protected.map { try Data(contentsOf: $0) } == before, "upgrade preserves config, commands, bindings and rc")
+    }
+
+    static func testFridaEnvironment(root: URL) throws {
+        let fm = FileManager.default
+        let engine = EnginePaths(directory: root.appendingPathComponent("Engine"))
+        try fm.createDirectory(at: engine.directory, withIntermediateDirectories: true)
+        let fake = engine.directory.appendingPathComponent("fake-python")
+        let script = """
+        #!/bin/sh
+        if [ "$1" = "-m" ] && [ "$2" = "venv" ]; then
+          mkdir -p "$3/bin"
+          cp "$0" "$3/bin/python3"
+          exit 0
+        fi
+        case "$1" in *frida_install.py)
+          printf 'DOLOS_STEP download\\nDOLOS_PROGRESS 0 100\\nDOLOS_PROGRESS 50 100\\nDOLOS_PROGRESS 100 100\\nDOLOS_STEP install\\n'
+          exit 0
+          ;;
+        esac
+        if [ "$1" = "-c" ]; then printf '17.4.0\\n'; exit 0; fi
+        exit 1
+        """
+        try Data(script.utf8).write(to: fake)
+        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: fake.path)
+        try Data((fake.path + "\n").utf8).write(to: engine.directory.appendingPathComponent("python-path.txt"))
+        try Data("test installer".utf8).write(to: engine.directory.appendingPathComponent("frida_install.py"))
+        let config = root.appendingPathComponent("config.json")
+        let environment = FridaEnvironment(configURL: config, engine: engine)
+        var updates: [FridaPreparationProgress] = []
+        try check(try environment.prepare(progress: { updates.append($0) }) == "17.4.0", "managed Frida environment is created automatically")
+        try check(updates.contains(FridaPreparationProgress(stage: .download, downloaded: 50, total: 100)),
+                  "byte-level download progress reaches the controller")
+        try check(updates.contains(FridaPreparationProgress(stage: .install)) && updates.contains(FridaPreparationProgress(stage: .verify)),
+                  "install and verify stages are reported")
+        try check(fm.isExecutableFile(atPath: environment.python.path), "managed Python uses the user data directory")
+        try check(try environment.version(python: environment.python.path) == "17.4.0", "managed Frida import is validated")
+        try check(try environment.prepare() == "17.4.0", "existing managed environment is reused")
+        let controller = StudioController(engine: engine, configURL: config, readOriginalsOnOpen: false)
+        try check(controller.config.target.python == environment.python.path, "new profiles default to the managed Python")
+        controller.config.target.python = fake.path
+        controller.saved.target.python = fake.path
+        try controller.store.save(controller.saved)
+        controller.prepareFridaOnLaunch()
+        try waitFor("legacy source-tree Python migrates after automatic preparation") { controller.fridaReady }
+        try check(controller.config.target.python == environment.python.path && controller.saved.target.python == environment.python.path,
+                  "managed Python replaces the old generated path in draft and saved configuration")
+        try check(try controller.store.load()?.target.python == environment.python.path, "automatic migration persists without manual setup")
+        let brokenURL = root.appendingPathComponent("broken.json")
+        let broken = Data("{broken".utf8)
+        try broken.write(to: brokenURL)
+        let unreadable = StudioController(engine: engine, configURL: brokenURL, readOriginalsOnOpen: false)
+        unreadable.prepareFridaOnLaunch()
+        try waitFor("Frida preparation finishes even when the config is unreadable") { unreadable.fridaReady }
+        try check(unreadable.loadFailure != nil && (try? Data(contentsOf: brokenURL)) == broken,
+                  "automatic migration never overwrites an unreadable configuration")
+    }
+
     static func main() throws {
         let fm = FileManager.default
         let root = fm.temporaryDirectory.appendingPathComponent("Dolos tests \(UUID())")
@@ -143,6 +250,8 @@ struct ControllerTests {
         try largeProbe.write(to: engine.probe, atomically: true, encoding: .utf8)
         try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: engine.probe.path)
         let controller = openController()
+        try testFridaEnvironment(root: root.appendingPathComponent("Frida tests"))
+        try testTerminalUpgrade(root: root, config: store.url)
         try waitFor("logs larger than a pipe do not block") {
             controller.config.fields.first { $0.id == "serial" }?.realValue == "TESTVALUE"
         }
@@ -189,9 +298,14 @@ struct ControllerTests {
         controller.config.security.wifiLocale = "Manual"
         controller.config.security.wifi6GHz = false
         try check(controller.save(), "save manual Wi-Fi settings")
-        let usStore = try Data(contentsOf: store.storeKitURL)
-        let usSettings = try JSONSerialization.jsonObject(with: usStore) as? [String: Any]
-        try check(controller.savedStorefrontCode == "USA" && (usSettings?["settings"] as? [String: String])?["_storefront"] == "USA",
+        func readStore(_ store: ConfigurationStore) throws -> String? {
+            let json = try JSONSerialization.jsonObject(with: Data(contentsOf: store.url)) as? [String: Any]
+            let storeKit = json?["storeKit"] as? [String: Any]
+            return (storeKit?["settings"] as? [String: String])?["_storefront"]
+        }
+        let usStore = try readStore(store)
+        try check(!fm.fileExists(atPath: store.url.appendingPathExtension("storekit").path), "no automatic StoreKit sidecar")
+        try check(controller.savedStorefrontCode == "USA" && usStore == "USA",
                   "manual Wi-Fi country does not change the storefront")
         let restored = openController()
         try check(!restored.dirty && restored.config.security.wifiCountry == "JP" && !restored.config.security.wifi6GHz,
@@ -211,15 +325,15 @@ struct ControllerTests {
         try check(try fm.attributesOfItem(atPath: second.path)[.posixPermissions] as? Int == 0o600, "private history")
         controller.config.selectRegion("CN")
         try check(controller.save(), "save second region")
-        let cnStore = try Data(contentsOf: store.storeKitURL)
-        try check(controller.savedStorefrontCode == "CHN" && cnStore != usStore, "save updates the same StoreKit file")
+        let cnStore = try readStore(store)
+        try check(controller.savedStorefrontCode == "CHN" && cnStore == "CHN", "save updates the main configuration")
         let mainFile = try Data(contentsOf: store.url)
         controller.config.selectRegion("JP")
         controller.applyHistory(first, asDraft: true)
         try check(controller.dirty && controller.config.region.presetID == "US" && controller.saved.region.presetID == "CN",
                   "history preview replaces the draft only")
         try check(try Data(contentsOf: store.url) == mainFile, "draft keeps the saved file intact")
-        try check(try Data(contentsOf: store.storeKitURL) == cnStore, "history draft does not change StoreKit")
+        try check(try readStore(store) == cnStore, "history draft does not change StoreKit")
         try check(try controller.history.map { try store.loadHistory($0.name) }.contains { $0.region.presetID == "JP" },
                   "unsaved edits backed up before loading draft")
         controller.revert()
@@ -227,7 +341,7 @@ struct ControllerTests {
         controller.applyHistory(first)
         try check(!controller.dirty && controller.config.region.presetID == "US" && controller.error == nil, "history clean state")
         try check(try store.load() == controller.saved, "history committed to disk")
-        try check(try Data(contentsOf: store.storeKitURL) == usStore, "history restore updates StoreKit")
+        try check(try readStore(store) == usStore, "history restore updates StoreKit")
         try check(try controller.history.map { try store.loadHistory($0.name) }.contains { $0.region.presetID == "CN" },
                   "pre-restore snapshot is recoverable")
         let before = try Data(contentsOf: store.url)
@@ -237,7 +351,7 @@ struct ControllerTests {
         controller.config.selectRegion("JP")
         try check(!controller.save() && controller.dirty, "history failure reported")
         try check(try Data(contentsOf: store.url) == before, "history failure leaves config alone")
-        try check(try Data(contentsOf: store.storeKitURL) == usStore, "failed save leaves StoreKit alone")
+        try check(try readStore(store) == usStore, "failed save leaves StoreKit alone")
         try fm.removeItem(at: store.historyDirectory)
         try fm.moveItem(at: history, to: store.historyDirectory)
         let blocked = ConfigurationStore(url: root.appendingPathComponent("blocked/config.json"))
@@ -247,7 +361,7 @@ struct ControllerTests {
         try check(failed && blocked.listHistory().isEmpty, "rollback snapshot on config failure")
 
         let isolated = StudioController(engine: engine, configURL: root.appendingPathComponent("isolated.json"), readOriginalsOnOpen: false)
-        let storeFile = isolated.store.storeKitURL
+        let storeFile = isolated.store.url.appendingPathExtension("storekit")
         isolated.config.selectRegion("SG")
         try check(isolated.save() && !fm.fileExists(atPath: storeFile.path), "no StoreKit file when region is disabled")
         isolated.config.setRegionEnabled(true)
@@ -257,15 +371,25 @@ struct ControllerTests {
         isolated.config.region.localeEnabled = true
         isolated.config.region.localeID = "en_US"
         try check(isolated.save() && isolated.savedStorefrontCode == "SGP", "custom locale does not override storefront")
-        let sgStore = try Data(contentsOf: storeFile)
+        try check(try readStore(isolated.store) == "SGP" && !fm.fileExists(atPath: storeFile.path), "only config.json is saved")
+        let sgData = try Data(contentsOf: isolated.store.url)
+        var merged = try JSONSerialization.jsonObject(with: sgData) as! [String: Any]
+        let exported = try JSONSerialization.jsonObject(with: isolated.saved.storeKit!.exportedData()) as! NSDictionary
+        try check(exported == merged["storeKit"] as? NSDictionary, "export matches embedded Xcode configuration")
+        for stale in [true, false] {
+            merged["storeKit"] = stale ? ["settings": ["_storefront": "USA"]] : nil
+            let decoded = try JSONDecoder().decode(AppConfiguration.self, from: JSONSerialization.data(withJSONObject: merged))
+            try check(decoded.storeKit?.settings.country == "SGP" && decoded.environment["SPOOF_STOREFRONT_COUNTRY_CODE"] == "SGP",
+                      "old or stale store settings follow the region")
+        }
         isolated.config.setRegionEnabled(false)
         isolated.config.selectRegion("JP")
-        try check(try isolated.save() && Data(contentsOf: storeFile) == sgStore, "switching while disabled keeps last test file")
+        try check(try isolated.save() && readStore(isolated.store) == nil, "disabled region omits embedded store settings")
         let edited = Data("{\"products\":[{}]}".utf8)
         try edited.write(to: storeFile)
         isolated.config.setRegionEnabled(true)
-        try check(try isolated.save() && !isolated.dirty && isolated.error?.contains("未更新") == true &&
-                  Data(contentsOf: storeFile) == edited, "edited StoreKit files are preserved and sync failure reported")
+        try check(try isolated.save() && !isolated.dirty && isolated.error == nil && readStore(isolated.store) == "JPN" &&
+                  Data(contentsOf: storeFile) == edited, "custom StoreKit files are ignored and preserved")
 
         var onlyRegion = controller.config
         for i in onlyRegion.fields.indices { onlyRegion.fields[i].enabled = false }
@@ -292,7 +416,9 @@ struct ControllerTests {
         try controller.setProgram(URL(fileURLWithPath: "/usr/bin/true"), replacing: firstID)
         try check(controller.config.programs.map(\.program) == ["/usr/bin/true", "/bin/sh"], "replace only requested entry")
         let entries = openController()
+        try check(!entries.dirty, "new controller starts without unsaved changes")
         entries.config.target.mode = .attach
+        try check(!entries.dirty, "switching to existing processes is runtime-only")
         entries.config.target.pid = "12001"
         entries.config.target.processName = "Legacy"
         let originalTarget = entries.config.target
@@ -300,8 +426,8 @@ struct ControllerTests {
                   "old single target displays as one row")
         let next = ProcessEntry(pid: "12002", name: "Second")
         try entries.config.target.putEntry(next)
-        try check(entries.config.target.listedProcesses.map(\.name) == ["Legacy", "Second"],
-                  "adding a process keeps legacy row")
+        try check(entries.config.target.listedProcesses.map(\.name) == ["Legacy", "Second"] && !entries.dirty,
+                  "adding a process keeps legacy row without making the configuration dirty")
         try entries.config.target.putEntry(ProcessEntry(pid: next.pid, name: "Duplicate"))
         try check(entries.config.target.listedProcesses.last == next, "duplicate PID preserves the original name")
         let unchanged = entries.config.target
@@ -318,18 +444,29 @@ struct ControllerTests {
         entries.verifiedPID = "12003"
         entries.selectProcessEntry("12001")
         try check(entries.config.target.processName == "Legacy" && entries.verifiedPID.isEmpty, "switch invalidates PID check")
-        try check(entries.save(), "save process rows")
+        entries.config.target.ifconfigMAC = true
+        try check(entries.dirty, "persistent changes are still detected in existing-process mode")
+        entries.config.target.ifconfigMAC = nil
+        try check(!entries.dirty && entries.save(), "persistent settings save independently of process rows")
+        let persisted = try JSONSerialization.jsonObject(with: Data(contentsOf: store.url)) as? [String: Any]
+        let persistedTarget = persisted?["target"] as? [String: Any]
+        try check(persistedTarget?["mode"] as? String == "launch" && persistedTarget?["pid"] as? String == "" &&
+                  persistedTarget?["processName"] as? String == "" && persistedTarget?["processEntries"] == nil,
+                  "disk contains no runtime mode, PID, process name or process list")
         let reloaded = openController()
-        try check(!reloaded.dirty && reloaded.config.target == entries.config.target && !reloaded.hasVerifiedSelection,
-                  "saved process list and selection persist without verification")
-        reloaded.removeProcessEntry("12001")
-        try check(reloaded.config.target.pid == "12003" && reloaded.config.target.listedProcesses == [replacement],
-                  "removing active entry selects remaining neighbor")
-        reloaded.removeProcessEntry("12003")
-        try check(reloaded.config.target.listedProcesses.isEmpty && reloaded.config.target.pid.isEmpty,
-                  "removing last entry clears legacy selection")
-        reloaded.revert()
-        try check(reloaded.config.target == entries.config.target, "undo restores removed process rows")
+        try check(!reloaded.dirty && reloaded.config.target.listedProcesses.isEmpty && reloaded.config.target.pid.isEmpty &&
+                  reloaded.config.target.mode == .launch && !reloaded.hasVerifiedSelection,
+                  "reopening starts with no stale process selection or verification")
+        let beforeRevert = entries.config.target
+        entries.config.target.ifconfigMAC = true
+        entries.revert()
+        try check(entries.config.target == beforeRevert && !entries.dirty, "revert preserves the runtime process list")
+        entries.removeProcessEntry("12001")
+        try check(entries.config.target.pid == "12003" && entries.config.target.listedProcesses == [replacement] && !entries.dirty,
+                  "removing active entry selects remaining neighbor without a persistent edit")
+        entries.removeProcessEntry("12003")
+        try check(entries.config.target.listedProcesses.isEmpty && entries.config.target.pid.isEmpty && !entries.dirty,
+                  "removing last entry clears runtime selection only")
         controller.config.enabled = false
         let program = LaunchProgram(name: "A", program: "/bin/sh", arguments: "-c\n/bin/sleep 0.4; echo first; exec /bin/sleep 8")
         let other = LaunchProgram(name: "B", program: "/bin/echo", arguments: "second")

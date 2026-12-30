@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from datetime import datetime
 
 engine = pathlib.Path(sys.argv[1]).resolve()
 root = pathlib.Path(__file__).resolve().parent.parent
@@ -65,6 +66,8 @@ int main(void) {
             "SPOOF_MAC": "02:11:22:33:44:55",
             "SPOOF_MAC_en0": "06:AA:BB:CC:DD:EE",
             "SPOOF_VERBOSE": "1",
+            "SPOOF_CALL_LOG_DIR": str(work / "CallLogs"),
+            "SPOOF_CALLER": str(target),
         }
         payload = {"pid": fixture.pid, "library": str(engine / "libspoof-attach.dylib"), "script": str(engine / "attach.js"), "config": values}
         log = work / "driver.log"
@@ -89,6 +92,12 @@ int main(void) {
         lines = rewritten.splitlines()
         for key, value in checks.items():
             assert (key + "=" + value).upper() in lines, "attach mismatch: " + key
+        daily_log = work / "CallLogs" / (datetime.now().astimezone().strftime("%Y-%m-%d") + ".jsonl")
+        call_records = [json.loads(line) for line in daily_log.read_text().splitlines()]
+        assert any(row["pid"] == fixture.pid and row["process"] == "probe-loop" and
+                   row["caller"] == str(target) and row["method"] == "IORegistryEntryCreateCFProperty" and
+                   row["fingerprint"] == "IOPlatformUUID" and
+                   row["value"] == values["SPOOF_UUID"] for row in call_records), "attach call log missing target identity or return value"
         network = [line for line in lines if line.startswith(("GETIFADDRS:", "SYSCTL3:", "SYSCTL6:"))]
         assert network, "no network coverage"
         original_lines = original.upper().splitlines()
@@ -116,6 +125,7 @@ int main(void) {
         for key in list(checks) + [key for key in original_values if key.startswith(("iokitmac_", "getifaddrs:", "sysctl3:", "sysctl6:"))]:
             assert original_values.get(key) == restored_values.get(key), "detach did not restore " + key
         assert "[spoof]" in log.read_text(), "verbose log did not reach GUI driver"
+        assert "[spoof-call]" not in log.read_text() and "[dolos]" not in log.read_text(), "call events leaked into the target console"
         # Verify the standalone example does not retain the old network rewrites.
         legacy_session = frida.attach(fixture.pid)
         legacy_errors = []

@@ -18,7 +18,7 @@
 
 ## 快速开始
 
-图形界面：双击「dist/Dolos.app」。支持规则生成、配置持久化、系统程序选择器、新进程启动与已有进程附加。「终端自动应用」可注册 claude、codex 等 zsh 命令：以后照常在终端输入命令，自动使用保存的标识，GUI 无需保持运行。工具栏可在 Finder 中定位当前配置。侧栏底部有**总开关**（关闭并保存后新启动的程序直接运行）和**外观切换**（日间/夜间/跟随系统）。升级与使用方式见 [GUI 说明](gui/README.md)，另有 [原生截图和离线交互稿](docs/Dolos-UI/README.md)。
+图形界面：双击「dist/Dolos.app」。支持规则生成、配置持久化、系统程序选择器、新进程启动与已有进程附加。「终端自动应用」可注册 claude、codex 等 zsh 命令：以后照常在终端输入命令，自动使用保存的标识，GUI 无需保持运行。「调用日志」按日期记录进程名、最终调用程序、PID、API 方法、指纹字段和替换后的返回字段，支持搜索，静默保存到配置目录的 `CallLogs`，不污染目标控制台，也不记录替换前的真实值。工具栏可在 Finder 中定位当前配置。侧栏底部有**总开关**（关闭并保存后新启动的程序直接运行）和**外观切换**（日间/夜间/跟随系统）。升级与使用方式见 [GUI 说明](gui/README.md)，另有 [原生截图和离线交互稿](docs/Dolos-UI/README.md)。
 
 ```bash
 make          # 构建 dylib + 启动器 + 探针
@@ -58,7 +58,9 @@ export DYLD_INSERT_LIBRARIES=$PWD/libspoof.dylib
 bash gui/build.sh               # 构建引擎 + GUI，输出到 dist/Dolos.app
 ```
 
-构建仅更新项目里的 `dist/Dolos.app`。如果已注册终端命令，打开新版本的「终端自动应用」，点击「刷新终端组件」，然后新开终端。也可在仓库根目录执行以下命令更新已注册的函数和运行文件。刷新会保留原有绑定和 `.zshrc`。
+构建只生成项目里的 `dist/Dolos.app`。启动新版应用时，Dolos 会检查已有终端注册，按文件内容和权限同步 `dolos-run`、`spoofwrap`、`libspoof.dylib` 和 `StorefrontProbe.app`。没有已注册命令时跳过同步。自动同步保留配置、命令绑定、`commands.zsh` 和 `.zshrc`。请重新启动相关命令，已运行的进程会继续使用原有设置。
+
+若需重新生成命令函数或重试同步，在「终端自动应用」点击「刷新终端组件」，或在仓库根目录执行以下命令，然后新开终端。手动刷新保留原有绑定和 `.zshrc`。
 
 ~~~bash
 "dist/Dolos.app/Contents/Resources/Engine/dolos-run" --refresh-engine
@@ -66,15 +68,21 @@ bash gui/build.sh               # 构建引擎 + GUI，输出到 dist/Dolos.app
 
 旧终端窗口保留已加载的旧函数。新版函数不会结束其他会话或删除 shell 快照。
 
-可选安装 Frida（附加模式）：
+附加模式所需的 Frida 会在应用启动时自动安装到 `~/Library/Application Support/dolos/Frida`，无需手动执行安装脚本或填写 Python 路径。首次准备需要联网和本机 Python 3；界面显示检测 Python、创建环境、下载、安装和验证五个步骤，下载阶段按实际接收字节显示大小与百分比，失败时可一键重试。已有可用的自定义 Python 会继续使用。
 
-```bash
-bash gui/setup-frida.sh         # 在 gui/.venv 中安装 frida
-```
+`gui/setup-frida.sh` 仅保留给源码测试使用，它仍会在 `gui/.venv` 中安装 Frida。
 
 应用内置启动器、探针与两个引擎库。附加引擎在构建时从 `spoof.c` 和 `spoof_objc.m` 自动生成，不修改原始文件。运行限制详见 [GUI 说明](gui/README.md#运行限制)。
 
-区域设置还决定注入进程通过 StoreKit 1、StoreKit 2 读到的三字母 App Store 国家码。它只替换目标进程的读取结果，不更改 Apple 账户、商店 ID 或网络请求。12 个地区的启动与附加实测见 [App Store 国家码检测方法与结果](docs/App%20Store%20国家码检测方法与结果.md)，复测命令为 `make test-storefront`。
+在仓库根目录运行 `make storefront`，可对照已保存的地区与 Dolos 测试进程实际读到的国家码和商店 ID。安装了新版终端组件后，也可直接执行：
+
+```bash
+"$HOME/Library/Application Support/dolos/Terminal/dolos-run" --storefront
+```
+
+`configured_*` 表示已保存的有效设置，`storekit1_*` 和 `storekit2_*` 来自独立的 StoreKit 测试应用。结果不一致或缺失时命令以非零状态退出。系统命令 `defaults read` 查询的是当前用户的商店缓存，可能仍显示美国。
+
+主配置 `config.json` 中的 `region.presetID` 决定测试进程通过 StoreKit 1、StoreKit 2 读到的国家码和商店 ID。保存时生成的 `storeKit` 对象与地区一起写入主配置，Xcode 测试文件可按需导出。Apple 账户、系统商店缓存和网络请求保持原值。12 个地区的启动与附加实测见 [App Store 国家码检测方法与结果](docs/App%20Store%20国家码检测方法与结果.md)，复测命令为 `make test-storefront`。
 
 ## 区域诊断与回归
 
@@ -108,8 +116,11 @@ bash gui/setup-frida.sh         # 在 gui/.venv 中安装 frida
 | `--timezone ID` | `SPOOF_TIMEZONE`、`TZ` | 目标进程的 IANA 时区 |
 | `--locale ID` | `SPOOF_LOCALE`、`LANG`、`LC_ALL` | 地区格式和 POSIX 地区 |
 | `--languages LIST` | `SPOOF_LANGUAGES` | 逗号分隔的有序语言列表。未指定 `--locale` 时按首项设置 `LANG` 和 `LC_ALL` |
-| `--storefront-country CODE` | `SPOOF_STOREFRONT_COUNTRY_CODE` | StoreKit 1 / 2 的三字母 App Store 国家码（如 `SGP`）。GUI 随启用地区自动设置 |
+| `--storefront-country CODE` | `SPOOF_STOREFRONT_COUNTRY_CODE` | StoreKit 1 / 2 的三字母 App Store 国家码。12 个预设同步模拟商店 ID，如 `SGP` 对应 `143464` |
 | `-v` | `SPOOF_VERBOSE=1` | 每次改写打到 stderr |
+| — | `SPOOF_CALL_LOG_DIR` | GUI / 终端 / Frida 附加自动传入；按天静默写 JSONL 调用记录，不输出到目标控制台 |
+| — | `SPOOF_CALL_CONSOLE=1` | 可选调试开关，向 stderr 输出 `[dolos]`；默认关闭 |
+| — | `SPOOF_CALLER` | 自动记录 Dolos 原始目标程序；附加模式使用 PID 对应的程序路径；未设置时，shell 和系统工具在库加载时沿父进程链缓存实际调用命令，避免中间父进程提前退出后丢失来源 |
 
 ## hook 覆盖范围
 
@@ -128,7 +139,7 @@ bash gui/setup-frida.sh         # 在 gui/.venv 中安装 frida
 | `gethostname` | 主机名 |
 | `getattrlist(ATTR_VOL_UUID)` | 卷/分区 UUID |
 | `CFPreferencesCopyValue / CopyMultiple` 及对应容器变体 | `AppleLocale`、`AppleLanguages` 的单键与枚举读取；不写入用户偏好 |
-| `StoreKit.Storefront.countryCode`、`SKStorefront.countryCode` | 所选地区的三字母商店国家码；不替换商店 ID、账户或网络请求 |
+| `StoreKit.Storefront.countryCode/id`、`SKStorefront.countryCode/identifier` | 所选地区的三字母国家码和商店编号，保留旧接口的附加信息 |
 | `readlink / readlinkat / realpath` | `/etc/localtime` 的目标 zoneinfo 路径 |
 | `open / fopen / stat / fstatat / access` 及已覆盖变体 | `/etc/localtime` 的只读 TZif 内容与元数据；修改型打开返回 `EROFS`，不碰系统文件 |
 | `tzset()` | 清除 `TZ` 后仍使用虚拟 localtime，避免回退真实时区 |
@@ -181,7 +192,7 @@ GUI 侧栏底部有「总开关」。关闭后所有 `SPOOF_*` 环境变量和 `
    ```
    或新开终端。
 
-2. 更新应用后，在「终端自动应用」点击「刷新终端组件」并新开终端。正在运行的会话会保留启动时的设置，请先保存工作再自行退出。
+2. 更新应用后，打开新版 Dolos 完成组件同步，保存工作后重新启动相关命令。如果命令函数仍是旧版，在「终端自动应用」点击「刷新终端组件」并新开终端。
 
 ### codex/Claude Code 的 MCP/Code Mode 子进程
 

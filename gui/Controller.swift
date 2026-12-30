@@ -8,6 +8,13 @@ struct ProcessChoice: Identifiable {
     let identity: String
 }
 
+enum FridaPreparationState: Equatable {
+    case idle
+    case preparing(FridaPreparationProgress)
+    case ready(python: String, version: String)
+    case failed(String)
+}
+
 final class StudioController: ObservableObject {
     @Published var config: AppConfiguration
     @Published var saved: AppConfiguration
@@ -31,6 +38,12 @@ final class StudioController: ObservableObject {
     private let utilityID = UUID() // Verification or an existing-process connection
     private var activeLog: RunLog? { runLogs.first { $0.id == selectedLogID } }
     var activeLogURL: URL? { activeLog?.url }
+    @Published var callLogDate = Date() { didSet { refreshCallLogs() } }
+    @Published private(set) var callLogs: [CallLogEntry] = []
+    @Published var callLogQuery = ""
+    var filteredCallLogs: [CallLogEntry] { CallLogStore.search(callLogs, query: callLogQuery) }
+    private var callLogTimer: Timer?
+    var callLogFileURL: URL { CallLogStore.fileURL(directory: store.callLogDirectory, date: callLogDate) }
     var status: String { activeLog?.status ?? "尚未运行" }
     var running: Bool { sessions[utilityID] != nil }
     var selectedMode: TargetMode? { selectedLogID.flatMap { sessions[$0]?.mode } }
@@ -40,6 +53,7 @@ final class StudioController: ObservableObject {
     @Published var terminalBindings: [TerminalBinding] = []
     let terminalIntegration: TerminalIntegration
     @Published var loadFailure: String?
+    @Published private(set) var fridaState: FridaPreparationState = .idle
     @Published var verifiedPID = ""
     private var verifiedIdentity = ""
     private var timer: Timer?
@@ -59,6 +73,7 @@ final class StudioController: ObservableObject {
         self.terminalIntegration = terminalIntegration
         let override = ProcessInfo.processInfo.environment["DOLOS_CONFIG"]
         store = ConfigurationStore(url: configURL ?? override.map { URL(fileURLWithPath: $0) } ?? ConfigurationStore.standardURL)
+        let frida = FridaEnvironment(configURL: store.url, engine: engine)
         // Defaults are generated only when no configuration exists; load errors never overwrite disk.
         var initial: AppConfiguration
         var failure: String?
@@ -67,12 +82,12 @@ final class StudioController: ObservableObject {
             if let existing = try store.load() {
                 initial = existing
             } else {
-                initial = try AppConfiguration.initial(probe: engine.probe.path, python: engine.defaultPython)
+                initial = try AppConfiguration.initial(probe: engine.probe.path, python: frida.python.path)
                 try store.save(initial)
                 firstRun = true
             }
         } catch {
-            initial = (try? AppConfiguration.initial(probe: engine.probe.path, python: engine.defaultPython)) ?? AppConfiguration(fields: [])
+            initial = (try? AppConfiguration.initial(probe: engine.probe.path, python: frida.python.path)) ?? AppConfiguration(fields: [])
             failure = "配置读取失败，原文件未被覆盖：\(error.localizedDescription)\n\(store.url.path)"
         }
         for index in initial.fields.indices {
@@ -112,6 +127,7 @@ final class StudioController: ObservableObject {
         guard loadFailure == nil else { error = loadFailure; return }
         do {
             var loaded = try store.loadHistory(item.name)
+            loaded.target.inheritRuntimeProcessState(from: config.target)
             var snapshot = config
             snapshot.savedAt = Date()
             if asDraft {
@@ -219,26 +235,109 @@ final class StudioController: ObservableObject {
     }
 
     var savedStorefrontCode: String? {
-        guard loadFailure == nil, saved.enabled else { return nil }
-        return saved.activeRegionPreset?.storefrontCountryCode
+        loadFailure == nil ? saved.storeKit?.settings.country : nil
     }
 
-    func revealStoreKitConfiguration() {
-        guard savedStorefrontCode != nil else { return }
+    func exportStoreKitConfiguration() {
+        guard loadFailure == nil, let snapshot = saved.storeKit else { return }
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = "Dolos-\(snapshot.settings.country).storekit"
+        panel.title = "导出 Xcode StoreKit 测试配置"
+        guard panel.runModal() == .OK, let destination = panel.url else { return }
+        guard destination.pathExtension.lowercased() == "storekit" else {
+            error = "请选择扩展名为 .storekit 的文件。"
+            return
+        }
         do {
-            try store.syncStoreKit(saved)
-            NSWorkspace.shared.activateFileViewerSelecting([store.storeKitURL])
-        } catch { self.error = "无法生成 StoreKit 测试配置。\n" + error.localizedDescription }
+            try snapshot.exportedData().write(to: destination, options: .atomic)
+            NSWorkspace.shared.activateFileViewerSelecting([destination])
+        } catch { self.error = "无法导出 StoreKit 测试配置。\n" + error.localizedDescription }
     }
 
     func refreshTerminalBindings() {
         do { terminalBindings = try terminalIntegration.bindings() }
         catch { self.error = error.localizedDescription }
     }
+    func syncTerminalRuntimeOnLaunch() {
+        do {
+            if try terminalIntegration.refreshEngine(engine: engine, onLaunch: true) {
+                message += " 终端组件已更新，请重新启动相关命令。"
+            }
+        } catch {
+            self.error = "终端组件未能同步，请在「终端自动应用」中点击「刷新终端组件」重试。\n" + error.localizedDescription
+        }
+    }
+
+    var fridaPreparing: Bool {
+        if case .preparing = fridaState { return true }
+        return false
+    }
+    var fridaReady: Bool {
+        guard case .ready(let python, _) = fridaState else { return false }
+        return python == config.target.python
+    }
+    var fridaStatus: String {
+        switch fridaState {
+        case .idle: return "等待自动准备"
+        case .preparing(let progress):
+            if progress.stage == .download && progress.total > 0 {
+                let fraction = min(1, Double(progress.downloaded) / Double(progress.total))
+                let formatter = ByteCountFormatter()
+                formatter.countStyle = .file
+                return "正在下载 Frida · \(formatter.string(fromByteCount: progress.downloaded)) / \(formatter.string(fromByteCount: progress.total)) · \(Int(fraction * 100))%"
+            }
+            return "正在\(progress.stage.title)…"
+        case .ready(_, let version): return fridaReady ? "已就绪 · Frida \(version)" : "当前 Python 尚未验证，请重新自动准备"
+        case .failed(let detail): return detail
+        }
+    }
+
+    func prepareFridaOnLaunch() {
+        guard !fridaPreparing else { return }
+        let selected = config.target.python
+        let generated = engine.defaultPython
+        let environment = FridaEnvironment(configURL: store.url, engine: engine)
+        let useManaged = selected.isEmpty || selected == generated || selected == environment.python.path ||
+            !FileManager.default.isExecutableFile(atPath: selected)
+        fridaState = .preparing(FridaPreparationProgress(stage: .python))
+        DispatchQueue.global(qos: .userInitiated).async { [self] in
+            do {
+                let python: String
+                let version: String
+                if !useManaged, let installed = try? environment.version(python: selected) {
+                    python = selected
+                    version = installed
+                } else {
+                    python = environment.python.path
+                    version = try environment.prepare { progress in
+                        DispatchQueue.main.async { [self] in
+                            if fridaPreparing { fridaState = .preparing(progress) }
+                        }
+                    }
+                }
+                DispatchQueue.main.async { [self] in
+                    // Do not overwrite edits made while pip was running. Migrate only the old
+                    // generated path in both the draft and the saved configuration.
+                    if python == environment.python.path {
+                        if config.target.python == selected { config.target.python = python }
+                        if loadFailure == nil && saved.target.python == selected {
+                            saved.target.python = python
+                            do { try store.save(saved) }
+                            catch { self.error = "Frida 已安装，但 Python 路径未能保存：\(error.localizedDescription)" }
+                        }
+                    }
+                    fridaState = .ready(python: python, version: version)
+                }
+            } catch {
+                DispatchQueue.main.async { [self] in fridaState = .failed(error.localizedDescription) }
+            }
+        }
+    }
+
     func refreshInstalledCommands() {
         do {
-            try terminalIntegration.refreshEngine(engine: engine)
-            message = "已更新终端组件和命令函数。请新开终端，已打开的窗口仍保留旧函数。"
+            let changed = try terminalIntegration.refreshEngine(engine: engine)
+            message = changed ? "已更新终端组件和命令函数。请新开终端并重新启动相关命令。" : "终端组件和命令函数已是当前版本。"
         } catch { self.error = error.localizedDescription }
     }
     func selectTerminalProgram() {
@@ -272,7 +371,13 @@ final class StudioController: ObservableObject {
         NSPasteboard.general.setString("source " + TerminalIntegration.quote(terminalIntegration.script.path), forType: .string)
         message = "已复制生效命令，粘贴到现有终端即可。新终端自动生效。"
     }
-    var dirty: Bool { config != saved }
+    var dirty: Bool {
+        var current = config
+        var stored = saved
+        current.target.clearRuntimeProcessState()
+        stored.target.clearRuntimeProcessState()
+        return current != stored
+    }
     var activeIndex: Int? { config.fields.firstIndex { $0.id == activeID } }
     var changedCount: Int { config.fields.filter { field in saved.fields.first { $0.id == field.id } != field }.count }
 
@@ -291,9 +396,6 @@ final class StudioController: ObservableObject {
         try store.commit(next, snapshot: snapshot ?? next)
         config = next
         saved = next
-        // The main configuration and history are already committed.
-        do { try store.syncStoreKit(next) }
-        catch { self.error = "主配置已保存，StoreKit 测试配置未更新。\n" + error.localizedDescription }
         refreshHistory()
     }
     @discardableResult func save() -> Bool {
@@ -316,9 +418,10 @@ final class StudioController: ObservableObject {
             let id = restored.fields[i].id
             restored.fields[i].realValue = config.fields.first { $0.id == id }?.realValue
         }
+        restored.target.inheritRuntimeProcessState(from: config.target)
         config = restored
         resetSelection()
-        message = "已恢复上次保存的配置。"
+        message = "已恢复上次保存的配置，当前进程列表保持不变。"
     }
     func selectProgram(replacing id: UUID? = nil) {
         let panel = NSOpenPanel()
@@ -374,6 +477,34 @@ final class StudioController: ObservableObject {
     func showLog(_ id: UUID) {
         selectedLogID = id
         page = "logs"
+    }
+    func refreshCallLogs() {
+        let entries = CallLogStore.load(directory: store.callLogDirectory, date: callLogDate)
+        if entries != callLogs { callLogs = entries }
+    }
+    func startCallLogUpdates() {
+        refreshCallLogs()
+        callLogTimer?.invalidate()
+        callLogTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] timer in
+            guard let self else { timer.invalidate(); return }
+            self.refreshCallLogs()
+        }
+    }
+    func stopCallLogUpdates() {
+        callLogTimer?.invalidate()
+        callLogTimer = nil
+    }
+    func revealCallLog() {
+        let url = callLogFileURL
+        if FileManager.default.fileExists(atPath: url.path) {
+            NSWorkspace.shared.activateFileViewerSelecting([url])
+            return
+        }
+        do {
+            try FileManager.default.createDirectory(at: store.callLogDirectory, withIntermediateDirectories: true,
+                                                    attributes: [.posixPermissions: 0o700])
+            NSWorkspace.shared.open(store.callLogDirectory)
+        } catch { self.error = "无法打开调用日志目录：\(error.localizedDescription)" }
     }
     private func refreshLog() {
         let text = activeLogURL.map { EngineSession.readLog(at: $0) } ?? ""
@@ -432,7 +563,7 @@ final class StudioController: ObservableObject {
     func startProgram(_ id: UUID, saving: Bool = true) {
         guard let program = config.programs.first(where: { $0.id == id }), !isProgramRunning(id) else { return }
         do {
-            let plan = try LaunchPlan.build(config: config.target(for: program), engine: engine)
+            let plan = try LaunchPlan.build(config: config.target(for: program), engine: engine, callLogDirectory: store.callLogDirectory)
             if saving && !save() { return }
             try launch(plan, id: id, title: program.displayName, mode: .launch)
             selectedProgramID = id
@@ -446,11 +577,14 @@ final class StudioController: ObservableObject {
     }
     func selectPython() {
         let panel = NSOpenPanel()
-        panel.title = "选择已安装 frida 的 Python"
+        panel.title = "自定义包含 Frida 的 Python（高级）"
         panel.canChooseDirectories = false
         if panel.runModal() == .OK, let url = panel.url {
-            do { config.target.python = try LaunchPlan.resolveProgram(url.path).path }
-            catch { self.error = error.localizedDescription }
+            do {
+                config.target.python = try LaunchPlan.resolveProgram(url.path).path
+                fridaState = .idle
+                prepareFridaOnLaunch()
+            } catch { self.error = error.localizedDescription }
         }
     }
     private func ps(_ arguments: [String]) -> String {
@@ -543,7 +677,11 @@ final class StudioController: ObservableObject {
                     throw AppError.message("请先选择运行中的进程或点击「核对 PID」。进程重启后必须重新核对。")
                 }
             }
-            let plan = try LaunchPlan.build(config: effective, engine: engine)
+            if effective.target.mode == .attach && !fridaReady {
+                prepareFridaOnLaunch()
+                throw AppError.message(fridaPreparing ? "Frida 环境正在自动准备，完成后即可连接。" : "Frida 环境尚未就绪，已重新开始自动准备。")
+            }
+            let plan = try LaunchPlan.build(config: effective, engine: engine, callLogDirectory: store.callLogDirectory)
             if !probe && !save() { return }
             try launch(plan, id: utilityID, title: probe ? "验证设备标识" : "连接 PID \(verifiedPID)",
                        mode: effective.target.mode, verification: probe ? effective : nil)
@@ -554,6 +692,7 @@ final class StudioController: ObservableObject {
     func prepareToQuit() {
         for session in sessions.values where session.mode == .attach { session.stop() }
         timer?.invalidate()
+        stopCallLogUpdates()
     }
     static func verificationStatus(output: String, config: AppConfiguration) -> String {
         guard config.canVerify else { return "未验证：没有启用的设备标识。" }

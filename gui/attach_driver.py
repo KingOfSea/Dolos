@@ -10,7 +10,7 @@ def main():
     try:
         import frida
     except ImportError:
-        print("ERROR: 当前 Python 未安装 frida。运行 gui/setup-frida.sh，然后在 UI 中选择 gui/.venv/bin/python3。", flush=True)
+        print("ERROR: 当前 Python 未安装 frida。请在「进程与启动」中点击「重试自动准备」。", flush=True)
         return 2
     session = script = None
     stopped = threading.Event()

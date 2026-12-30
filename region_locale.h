@@ -1,6 +1,8 @@
 #pragma once
+#include "storefront.h"
 
 #include <ctype.h>
+#include <libproc.h>
 #include <stdio.h>
 #include <string.h>
 

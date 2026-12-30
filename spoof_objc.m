@@ -10,6 +10,7 @@
  * 通过 __attribute__((constructor)) 在 dylib 载入时运行。
  */
 #import <Foundation/Foundation.h>
+#include "storefront.h"
 #import <objc/runtime.h>
 #import <objc/message.h>
 #import <dlfcn.h>
@@ -243,6 +244,15 @@ static NSString *storefront_country_code(void) {
  * exported getter for new processes. Frida attaches the same exported hook;
  * SKPaymentQueue uses the Objective-C model getter below. */
 struct spoof_swift_string { void *units; uintptr_t flags; };
+// Both values are short ASCII strings (3-letter code or 6-digit number).
+static struct spoof_swift_string storefront_string(const char *value) {
+    size_t length = strlen(value);
+    struct spoof_swift_string output = {0};
+    memcpy(&output.units, value, length);
+    output.flags = 0xe000000000000000ULL | (uint64_t)length << 56;
+    return output;
+}
+
 __attribute__((visibility("default")))
 struct spoof_swift_string (*orig_storefront_swift_country_code)(id self) = NULL;
 extern struct spoof_swift_string SKStorefrontSwiftCountryCode(id self) __asm("_$s8StoreKit10StorefrontV11countryCodeSSvg");
@@ -251,15 +261,19 @@ struct spoof_swift_string spoof_storefront_swift_country_code(id self) {
     NSString *value = storefront_country_code();
     if (env_on("SPOOF_VERBOSE")) fprintf(stderr, "[spoof] StoreKit Swift 国家码 -> %s\n",
                                         value ? [value UTF8String] : "original");
-    if (!value) return orig_storefront_swift_country_code ?
+    if (value) return storefront_string([value UTF8String]);
+    return orig_storefront_swift_country_code ?
         orig_storefront_swift_country_code(self) : SKStorefrontSwiftCountryCode(self);
-    const char *code = [value UTF8String];
-    /* StoreKit returns an ISO alpha-3 code: an ASCII small Swift String. */
-    size_t length = strlen(code);
-    struct spoof_swift_string output = {0};
-    memcpy(&output.units, code, length);
-    output.flags = 0xe000000000000000ULL | (uint64_t)length << 56;
-    return output;
+}
+
+__attribute__((visibility("default")))
+struct spoof_swift_string (*orig_storefront_swift_id)(id self) = NULL;
+extern struct spoof_swift_string SKStorefrontSwiftID(id self) __asm("_$s8StoreKit10StorefrontV2idSSvg");
+__attribute__((visibility("default")))
+struct spoof_swift_string spoof_storefront_swift_id(id self) {
+    const DolosStorefront *store = dolos_storefront([storefront_country_code() UTF8String]);
+    if (store) return storefront_string(store->identifier);
+    return orig_storefront_swift_id ? orig_storefront_swift_id(self) : SKStorefrontSwiftID(self);
 }
 
 #define SPOOF_OBJC_INTERPOSE(_replacement, _replacee) \
@@ -268,11 +282,24 @@ struct spoof_swift_string spoof_storefront_swift_country_code(id self) {
     (const void *)&_replacement, (const void *)&_replacee \
     };
 SPOOF_OBJC_INTERPOSE(spoof_storefront_swift_country_code, SKStorefrontSwiftCountryCode)
+SPOOF_OBJC_INTERPOSE(spoof_storefront_swift_id, SKStorefrontSwiftID)
 
 static id (*orig_storefront_country_code)(id, SEL);
 static id spoof_storefront_country_code(id self, SEL _cmd) {
     NSString *code = storefront_country_code();
     return code ? code : (orig_storefront_country_code ? orig_storefront_country_code(self, _cmd) : nil);
+}
+
+// StoreKit 1 can append opaque metadata to its six-digit store number.
+static id (*orig_storefront_identifier)(id, SEL);
+static id spoof_storefront_identifier(id self, SEL _cmd) {
+    NSString *original = orig_storefront_identifier ? orig_storefront_identifier(self, _cmd) : nil;
+    const DolosStorefront *store = dolos_storefront([storefront_country_code() UTF8String]);
+    if (!store || !original) return original;
+    NSString *number = [NSString stringWithUTF8String:store->identifier];
+    if (original.length > 6 && [original characterAtIndex:6] == '-')
+        return [number stringByAppendingString:[original substringFromIndex:6]];
+    return number;
 }
 
 void spoof_install_storefront(void) {
@@ -286,6 +313,8 @@ void spoof_install_storefront(void) {
     if (!storefront) return;
     swizzle(storefront, @selector(countryCode), (IMP)spoof_storefront_country_code,
             (void **)&orig_storefront_country_code);
+    swizzle(storefront, @selector(identifier), (IMP)spoof_storefront_identifier,
+            (void **)&orig_storefront_identifier);
 }
 
 __attribute__((visibility("default")))
@@ -297,8 +326,15 @@ void spoof_uninstall_storefront(void) {
         method_getImplementation(method) == (IMP)spoof_storefront_country_code) {
         method_setImplementation(method, (IMP)orig_storefront_country_code);
     }
+    Method identifier = class_getInstanceMethod(storefront, @selector(identifier));
+    if (identifier && orig_storefront_identifier &&
+        method_getImplementation(identifier) == (IMP)spoof_storefront_identifier) {
+        method_setImplementation(identifier, (IMP)orig_storefront_identifier);
+    }
+    orig_storefront_identifier = NULL;
     orig_storefront_country_code = NULL;
     orig_storefront_swift_country_code = NULL;
+    orig_storefront_swift_id = NULL;
 }
 
 /* ---- MDM 相关：真正落地的屏蔽路径 ----

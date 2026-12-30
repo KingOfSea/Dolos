@@ -35,12 +35,12 @@ all: $(LIB) $(BINS)
 
 # dylib 必须签名（哪怕 ad-hoc），否则被注入进程会拒绝加载
 # spoof_objc.m 提供 CoreWLAN 6GHz/无线监管与 MDM 的 ObjC 运行时钩子。
-$(LIB): spoof.c spoof_objc.m
+$(LIB): spoof.c spoof_objc.m storefront.h
 	$(CC) $(CFLAGS) $(ARCHS) -fPIC -dynamiclib -o $@ spoof.c spoof_objc.m $(FRAMEWORKS) $(OBJCFRAMEWORKS) $(MDM_U)
 	codesign -f -s - $@
 	@lipo -info $@
 
-spoofwrap: spoofwrap.c region_locale.h
+spoofwrap: spoofwrap.c region_locale.h storefront.h
 	$(CC) $(CFLAGS) -o $@ $< -DSPOOF_LIB_DEFAULT='"$(CURDIR)/$(LIB)"'
 
 probe: probe.c
@@ -60,7 +60,11 @@ gui:
 gui-test: gui
 	bash gui/test.sh
 
-.PHONY: test-storefront
+.PHONY: storefront test-storefront
+storefront:
+	@test -x dist/Dolos.app/Contents/Resources/Engine/dolos-run || $(MAKE) gui
+	@dist/Dolos.app/Contents/Resources/Engine/dolos-run --storefront
+
 test-storefront: gui
 	@if [ -x gui/.venv/bin/python3 ]; then \
 		gui/.venv/bin/python3 tests/test_storefront.py dist/Dolos.app/Contents/Resources/Engine; \
@@ -75,7 +79,7 @@ gui/build/region_file_probe: tests/region_file_probe.c
 	mkdir -p gui/build
 	$(CC) $(CFLAGS) -o $@ $< -framework CoreFoundation
 
-gui/build/region-tests: tests/RegionTests.swift gui/Model.swift gui/RegionDiagnostics.swift gui/TerminalIntegration.swift region_locale.h
+gui/build/region-tests: tests/RegionTests.swift gui/Model.swift gui/RegionDiagnostics.swift gui/TerminalIntegration.swift region_locale.h storefront.h
 	mkdir -p gui/build
 	xcrun swiftc -swift-version 5 -import-objc-header region_locale.h $(filter %.swift,$^) -o $@
 

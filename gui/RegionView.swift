@@ -169,9 +169,9 @@ private struct StorefrontCard: View {
     }
 
     private var hint: String {
-        if !enabled { return "仅预览。开启总开关和区域设置后保存，即可同步测试配置。关闭时保留上次生成的文件。" }
-        if !ready { return "按 ⌘S 保存后，所选国家码会应用到注入进程，并写入 StoreKit 测试配置。" }
-        return "重新启动注入程序后生效；已有进程请重新连接。Xcode 测试也可引用同一文件。"
+        if !enabled { return "仅预览。开启总开关和区域设置后保存，商店地区将随主配置生效。" }
+        if !ready { return "按 ⌘S 将商店地区保存到主配置。" }
+        return "已保存。重新启动测试程序或重新连接已有进程后生效。"
     }
 
     var body: some View {
@@ -181,6 +181,7 @@ private struct StorefrontCard: View {
             HStack {
                 Text(preset.flag + "  " + preset.name)
                 Spacer()
+                Text(preset.storefrontID ?? "未知").monospacedDigit().textSelection(.enabled)
                 Text(preset.storefrontCountryCode ?? "未知")
                     .font(.system(.body, design: .monospaced).weight(.semibold))
                     .foregroundStyle(Color.accentColor)
@@ -191,10 +192,10 @@ private struct StorefrontCard: View {
             }
             Text(hint)
                 .font(.callout).fixedSize(horizontal: false, vertical: true)
-            Button { store.revealStoreKitConfiguration() } label: {
-                Label("在 Finder 中显示测试配置", systemImage: "folder")
-            }.disabled(!ready).accessibilityIdentifier("reveal-storekit-config")
-            Text("只替换 Dolos 注入进程的 StoreKit 国家码，不更改 Apple 账户或未注入程序。")
+            Button { store.exportStoreKitConfiguration() } label: {
+                Label("导出 Xcode 测试配置…", systemImage: "square.and.arrow.up")
+            }.disabled(!ready).accessibilityIdentifier("export-storekit-config")
+            Text("仅影响测试进程的 StoreKit 读数。Apple 账户、系统缓存和未注入程序保持原值。")
                 .font(.caption).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
         }

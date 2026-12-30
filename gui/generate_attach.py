@@ -15,7 +15,7 @@ pairs = re.findall(r"^DYLD_INTERPOSE\((\w+),\s*([^\s)]+)\)", source, re.M)
 if not pairs:
     raise SystemExit("No interpose functions found; refusing to build an empty attach engine.")
 source, count = re.subn(
-    r"#define DYLD_INTERPOSE[\s\S]*?(?=/\* -+ 配置)",
+    r"#define DYLD_INTERPOSE[\s\S]*?(?=/\* -+ 调用日志)",
     "", source, count=1)
 if count != 1:
     raise SystemExit("The C interpose declaration changed; update generate_attach.py.")
@@ -33,7 +33,7 @@ for replacement, original in pairs:
         f"__typeof__(&{original}) gui_original_{original} = NULL;",
         f"#define {original} (*gui_original_{original})",
     ]
-marker = re.search(r"/\* -+ 配置", source)
+marker = re.search(r"/\* -+ 调用日志", source)
 source = source[:marker.start()] + "\n".join(prefix) + "\n\n" + source[marker.start():]
 source += r"""
 /* Private configuration: never modifies the target process environment. */

@@ -99,7 +99,10 @@ struct StudioTests {
         try rejects("self attach") { _ = try LaunchPlan.build(config: config, engine: engine) }
         config.target.mode = .launch
         for index in config.fields.indices { config.fields[index].enabled = true }
-        let plan = try LaunchPlan.build(config: config, engine: engine)
+        let plan = try LaunchPlan.build(config: config, engine: engine, callLogDirectory: store.callLogDirectory)
+        try check(plan.environment["SPOOF_CALL_LOG_DIR"] == store.callLogDirectory.path, "launch plan forwards the isolated call log directory")
+        try check(plan.environment["SPOOF_CALLER"] == engine.probe.path, "launch plan preserves the final caller instead of an interpreter")
+        try check(LaunchPlan.executablePath(pid: getpid())?.isEmpty == false, "PID resolves to an executable path for attach logs")
         let session = try EngineSession(plan: plan, mode: .launch, logDirectory: temporary)
         var exitCode: Int32?
         try session.start(input: nil) { code in exitCode = code }
@@ -110,6 +113,22 @@ struct StudioTests {
         let failures = StudioController.verify(output: session.readLog(), config: config)
         if !failures.isEmpty { print(session.readLog()) }
         try check(failures.isEmpty, "all eight GUI fields must reach all probe API paths: \(failures)")
+        let launchedCalls = CallLogStore.load(directory: store.callLogDirectory, date: Date())
+        try check(launchedCalls.contains { $0.pid == session.process.processIdentifier && $0.process == "probe" &&
+                      $0.method == "IORegistryEntryCreateCFProperty" && $0.fingerprint == "IOPlatformUUID" },
+                  "real launch records target PID, process, API and fingerprint")
+        let configuredUUID = config.fields.first { $0.id == "uuid" }!.value
+        try check(launchedCalls.contains { $0.caller == engine.probe.path && $0.value == configuredUUID },
+                  "call records contain final caller and replaced return value")
+        try check(launchedCalls.contains { $0.method == "gethostuuid" && $0.fingerprint == "IOPlatformUUID" },
+                  "direct libc fingerprint calls are recorded")
+        for query in ["probe", String(session.process.processIdentifier), "IOPlatformUUID", "硬件 UUID", configuredUUID] {
+            try check(!CallLogStore.search(launchedCalls, query: query).isEmpty, "call log search matches " + query)
+        }
+        try check(CallLogStore.search(launchedCalls, query: "definitely-no-match").isEmpty, "call log search has an empty result state")
+        try check(!session.readLog().contains("[spoof-call]") && !session.readLog().contains("[dolos]"),
+                  "call events stay out of the session console while remaining in JSONL")
+        try check(!session.readLog().contains("[spoof] 已注入"), "call logging does not implicitly enable sensitive verbose output")
         var macOnly = config
         for index in macOnly.fields.indices { macOnly.fields[index].enabled = macOnly.fields[index].id == "mac" }
         let seedField = macOnly.fields.first { $0.id == "mac" }!
@@ -191,6 +210,24 @@ struct StudioTests {
         try check(legacy.programs.count == 1 && legacy.programs[0].program == "/usr/bin/true" && legacy.programs[0].arguments == "--legacy", "single-program configuration migrates to list")
         let logPermissions = try FileManager.default.attributesOfItem(atPath: session.logURL.path)[.posixPermissions] as? Int
         try check(logPermissions == 0o600, "private log permissions")
+        let samples = temporary.appendingPathComponent("DateSamples")
+        try FileManager.default.createDirectory(at: samples, withIntermediateDirectories: true)
+        let today = Date(), yesterday = Calendar.current.date(byAdding: .day, value: -1, to: today)!
+        let iso = ISO8601DateFormatter()
+        iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        for (date, process) in [(today, "today-probe"), (yesterday, "yesterday-probe")] {
+            let record: [String: Any] = ["timestamp": iso.string(from: date), "pid": 123, "process": process,
+                                         "method": "gethostname", "fingerprint": "kern.hostname"]
+            var line = try JSONSerialization.data(withJSONObject: record)
+            line.append(0x0A)
+            try line.write(to: CallLogStore.fileURL(directory: samples, date: date))
+        }
+        let todayEntries = CallLogStore.load(directory: samples, date: today)
+        let yesterdayEntries = CallLogStore.load(directory: samples, date: yesterday)
+        try check(todayEntries.count == 1 && todayEntries[0].process == "today-probe", "date picker reads only today's JSONL")
+        try check(yesterdayEntries.count == 1 && yesterdayEntries[0].process == "yesterday-probe", "date picker reads only yesterday's JSONL")
+        try check(todayEntries[0].caller == "today-probe" && todayEntries[0].value.isEmpty,
+                  "older logs without caller/value remain readable")
         print("PASS: \(checks) checks — generation, validation, atomic persistence, .app resolution, argument handling, and real bundled engine integration")
     }
 }

@@ -38,6 +38,7 @@ func report(_ store: Storefront?) {
 }
 
 func report(_ store: SKStorefront?, prefix: String) {
+    print("\(prefix)_id=\(store?.identifier ?? "nil")")
     fputs("\(prefix)_country=\(store?.countryCode ?? "nil")\n", stdout)
 }
 

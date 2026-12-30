@@ -19,6 +19,8 @@ final class StudioDelegate: NSObject, NSApplicationDelegate {
             }
         } else {
             model = StudioController()
+            model.syncTerminalRuntimeOnLaunch()
+            model.prepareFridaOnLaunch()
         }
         controller = model
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1080, height: 780),
@@ -85,7 +87,7 @@ final class StudioDelegate: NSObject, NSApplicationDelegate {
             exit(success ? 0 : 1)
         }
         func captureCompact(_ pages: ArraySlice<String>) {
-            guard let page = pages.first else { finish(true, "All seven native views, region artwork, save/revert and bundled probe passed."); return }
+            guard let page = pages.first else { finish(true, "All eight native views, call-log filtering, region artwork, save/revert and bundled probe passed."); return }
             if page == "region" {
                 model.config.setRegionEnabled(true)
                 model.config.selectRegion("SG")
@@ -134,9 +136,17 @@ final class StudioDelegate: NSObject, NSApplicationDelegate {
                         guard !model.running, model.status.hasPrefix("验证通过") else { finish(false, model.status + " " + (model.error ?? "")); return }
                         DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
                             do {
+                                guard model.save() else { throw AppError.message("UI save before compact capture failed") }
+                                model.refreshCallLogs()
+                                model.callLogQuery = "IOPlatformUUID"
+                                guard !model.filteredCallLogs.isEmpty else { throw AppError.message("Call log search did not match a fingerprint") }
+                                model.callLogQuery = "definitely-no-match"
+                                guard model.filteredCallLogs.isEmpty else { throw AppError.message("Call log empty search state failed") }
+                                model.callLogQuery = ""
                                 try capture("logs")
                                 window.appearance = NSAppearance(named: .darkAqua)
                                 window.setContentSize(NSSize(width: 840, height: 640))
+                                model.config.target.mode = .attach
                                 model.page = "process"
                             } catch { finish(false, error.localizedDescription); return }
                             DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
@@ -146,7 +156,7 @@ final class StudioDelegate: NSObject, NSApplicationDelegate {
                                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
                                         do {
                                             try capture("terminal-dark-compact")
-                                            captureCompact(["fields", "history", "security", "region"][...])
+                                            captureCompact(["fields", "history", "security", "region", "call-logs"][...])
                                         }
                                         catch { finish(false, error.localizedDescription) }
                                     }
@@ -165,7 +175,7 @@ final class StudioDelegate: NSObject, NSApplicationDelegate {
         if controller.dirty {
             let alert = NSAlert()
             alert.messageText = "保存修改后退出？"
-            alert.informativeText = "未保存的标识值、规则和进程配置将在退出后丢失。"
+            alert.informativeText = "未保存的标识值、规则和启动程序配置将在退出后丢失。"
             alert.addButton(withTitle: "保存并退出")
             alert.addButton(withTitle: "取消")
             alert.addButton(withTitle: "放弃修改")
@@ -216,7 +226,7 @@ struct StudioView: View {
 
     private static let sections = [
         ("配置", [("fields", "设备标识", "touchid"), ("region", "区域与语言", "globe"), ("security", "系统与安全", "lock.shield")]),
-        ("运行", [("process", "进程与启动", "macwindow"), ("terminal", "终端自动应用", "terminal"), ("logs", "运行日志", "list.bullet.rectangle")]),
+        ("运行", [("process", "进程与启动", "macwindow"), ("terminal", "终端自动应用", "terminal"), ("call-logs", "调用日志", "list.bullet.below.rectangle"), ("logs", "运行日志", "list.bullet.rectangle")]),
         ("管理", [("history", "配置历史", "clock.arrow.circlepath")])
     ]
     var body: some View {
@@ -238,6 +248,7 @@ struct StudioView: View {
                         case "security": securityPage
                         case "process": processPage
                         case "terminal": terminalPage
+                        case "call-logs": callLogsPage
                         case "history": historyPage
                         default: logsPage
                         }
@@ -355,7 +366,7 @@ struct StudioView: View {
                     Button("保存并启动已启用项（\(pendingPrograms)）") { store.run() }
                         .disabled(store.loadFailure != nil || pendingPrograms == 0)
                 } else {
-                    Button("保存并连接") { store.run() }
+                    Button("保存配置并连接") { store.run() }
                         .disabled(!canConnect)
                 }
             }
@@ -495,7 +506,7 @@ struct StudioView: View {
                         }
                     }
                 }
-                Text("启用后新开终端，在项目目录中照常输入命令。已有终端需执行上方复制的生效命令。所有启用字段及详细日志开关随保存配置读取；总开关关闭或没有启用项时直接运行原程序。")
+                Text("Dolos 启动时会同步已注册命令的运行组件。更新后请重新启动相关命令，已有进程会保留原设置。首次启用命令后，请新开终端或执行上方复制的生效命令。")
                     .font(.callout).foregroundStyle(.secondary)
                 Text("只管理 zsh 中注册的命令。Finder 双击、绝对路径调用和其他 shell 不会自动经过此入口。运行中的进程不会随配置保存立即改变。")
                     .font(.caption).foregroundStyle(.secondary)
@@ -503,7 +514,17 @@ struct StudioView: View {
         }.onAppear { store.refreshTerminalBindings() }
     }
     private var canConnect: Bool {
-        store.hasVerifiedSelection && !store.running && store.loadFailure == nil && store.config.usesEngine
+        store.hasVerifiedSelection && !store.running && store.loadFailure == nil && store.config.usesEngine && store.fridaReady
+    }
+    /// 0 = pending, 1 = current, 2 = complete.
+    private func fridaStageState(_ stage: FridaPreparationStage) -> Int {
+        switch store.fridaState {
+        case .ready: return 2
+        case .preparing(let progress):
+            if stage.rawValue < progress.stage.rawValue { return 2 }
+            return stage == progress.stage ? 1 : 0
+        case .idle, .failed: return 0
+        }
     }
 
     private var addingProgram: Bool { store.config.target.mode == .launch }
@@ -532,7 +553,7 @@ struct StudioView: View {
                                 macBehavior
                                 group {
                                     Toggle("记录详细日志", isOn: $store.config.target.verbose)
-                                    Text("查看字段读取与替换情况。日志保存在本机，可在「运行日志」中查看。").font(.caption).foregroundStyle(.secondary)
+                                    Text("详细替换输出保存在「运行日志」中；设备指纹调用记录始终单独写入「调用日志」，不受此开关影响。").font(.caption).foregroundStyle(.secondary)
                                 }
                             }.textFieldStyle(.roundedBorder).padding(20)
                         }
@@ -570,7 +591,7 @@ struct StudioView: View {
                         detail("设备标识", "使用设备标识页中启用的 \(store.config.fields.filter(\.enabled).count) 个字段，不自动重新生成。")
                         detail("详细日志", store.config.target.verbose ? "开启" : "关闭")
                         Divider()
-                        Text(addingProgram ? "程序列表会随配置保存。总开关关闭时直接运行原程序。" : "进程列表会随配置保存。添加条目不会自动连接。").font(.caption).foregroundStyle(.secondary)
+                        Text(addingProgram ? "程序列表会随配置保存。总开关关闭时直接运行原程序。" : "进程列表仅在本次打开期间保留。添加条目不会自动连接。").font(.caption).foregroundStyle(.secondary)
                         Text("受系统保护的程序可能拒绝注入；本应用不会修改程序签名或系统安全设置。").font(.caption).foregroundStyle(.secondary)
                     }.frame(maxWidth: .infinity, alignment: .leading).padding(22)
                 }.frame(width: area.size.width < 850 ? 208 : 248).background(panelColor)
@@ -613,7 +634,7 @@ struct StudioView: View {
                 Spacer()
                 ProcessAction("checkmark.shield", "核对所选进程的 PID") { store.confirmPID() }
                     .disabled(entries.isEmpty)
-                ProcessAction("link", "保存并连接所选进程", .primary) { store.run() }
+                ProcessAction("link", "保存长期配置并连接所选进程", .primary) { store.run() }
                     .disabled(!canConnect).accessibilityIdentifier("run-target")
             }
             if entries.isEmpty {
@@ -624,15 +645,45 @@ struct StudioView: View {
                     processEditor = ProcessEditorRequest(entry: entry)
                 }.id(entry.pid)
             }
-            Text("切换条目或重新打开应用后，请重新核对 PID。移除卡片不会断开连接或结束进程。")
+            Text("进程列表不写入本地配置；重新打开应用或重启电脑后需重新选择并核对 PID。移除卡片不会断开连接或结束进程。")
                 .font(.caption).foregroundStyle(.secondary).padding(.bottom, 6)
             group {
-                caption("已安装 frida 的 Python")
-                HStack {
-                    TextField("Python 可执行文件路径", text: $store.config.target.python)
-                    ProcessAction("folder", "选择 Python 可执行文件") { store.selectPython() }
+                caption("Frida 运行环境")
+                HStack(spacing: 14) {
+                    ForEach(FridaPreparationStage.allCases, id: \.rawValue) { stage in
+                        let state = fridaStageState(stage)
+                        HStack(spacing: 4) {
+                            Image(systemName: state == 2 ? "checkmark.circle.fill" : state == 1 ? "circle.inset.filled" : "circle")
+                                .foregroundStyle(state == 2 ? Color.green : state == 1 ? Color.accentColor : Color.secondary)
+                            Text(stage.title).font(.caption)
+                                .foregroundStyle(state == 0 ? Color.secondary : Color.primary)
+                        }
+                    }
                 }
-                Text("附加模式使用 Frida。依赖缺失或系统拒绝连接时，具体原因会显示在运行日志中。")
+                HStack(alignment: .top, spacing: 10) {
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text(store.fridaStatus).foregroundStyle(store.fridaReady ? .primary : .secondary)
+                        if !store.config.target.python.isEmpty {
+                            Text(store.config.target.python).font(.caption).foregroundStyle(.secondary)
+                                .textSelection(.enabled).lineLimit(2).truncationMode(.middle)
+                        }
+                    }
+                    Spacer()
+                    if !store.fridaReady && !store.fridaPreparing {
+                        Button("重试自动准备") { store.prepareFridaOnLaunch() }
+                    }
+                    ProcessAction("folder", "自定义 Frida Python") { store.selectPython() }
+                        .disabled(store.fridaPreparing)
+                }
+                if case .preparing(let progress) = store.fridaState, progress.stage == .download {
+                    if progress.total > 0 {
+                        ProgressView(value: Double(progress.downloaded), total: Double(progress.total))
+                            .progressViewStyle(.linear)
+                    } else {
+                        ProgressView().progressViewStyle(.linear)
+                    }
+                }
+                Text("由 Dolos 自动安装和维护，无需手动配置 Python。依赖缺失或系统拒绝连接时，具体原因会显示在运行日志中。")
                     .font(.caption).foregroundStyle(.secondary)
             }
         }
@@ -665,6 +716,85 @@ struct StudioView: View {
             Text("内置探针只验证设备标识。程序退出码为 0 表示正常退出。")
                 .font(.caption).foregroundStyle(.secondary)
         }.padding(24)
+    }
+    private var callLogsPage: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            HStack {
+                heading("调用日志", "区分记录进程与最终调用程序，显示实际命中的 API、指纹字段和返回字段。")
+                Spacer()
+                DatePicker("日期", selection: $store.callLogDate, displayedComponents: .date)
+                    .labelsHidden().accessibilityLabel("调用日志日期")
+                Button { store.refreshCallLogs() } label: { Label("刷新", systemImage: "arrow.clockwise") }
+                Button("在 Finder 中显示") { store.revealCallLog() }
+            }
+            HStack(spacing: 8) {
+                Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                TextField("搜索进程名、PID、指纹字段或返回字段", text: $store.callLogQuery)
+                    .textFieldStyle(.roundedBorder).frame(maxWidth: 420)
+                    .accessibilityIdentifier("call-log-search")
+                if !store.callLogQuery.isEmpty {
+                    Button { store.callLogQuery = "" } label: { Image(systemName: "xmark.circle.fill") }
+                        .buttonStyle(.borderless).accessibilityLabel("清除调用日志搜索")
+                }
+                Spacer()
+            }
+            HStack {
+                Text(store.callLogDate.formatted(date: .complete, time: .omitted))
+                    .foregroundStyle(.secondary)
+                Text(store.callLogQuery.isEmpty ? "\(store.callLogs.count) 条" : "\(store.filteredCallLogs.count) / \(store.callLogs.count) 条")
+                    .font(.callout.weight(.medium))
+                Spacer()
+                Label("每秒自动刷新", systemImage: "arrow.triangle.2.circlepath")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Table(store.filteredCallLogs) {
+                TableColumn("时间") { entry in
+                    Text(entry.timeText).font(.system(.callout, design: .monospaced))
+                }.width(min: 92, ideal: 102, max: 118)
+                TableColumn("进程") { entry in
+                    Text((entry.process as NSString).lastPathComponent)
+                        .lineLimit(1).truncationMode(.middle).help(entry.process)
+                }.width(min: 105, ideal: 150, max: 230)
+                TableColumn("最终调用程序") { entry in
+                    Text((entry.caller as NSString).lastPathComponent)
+                        .lineLimit(1).truncationMode(.middle).help(entry.caller)
+                }.width(min: 105, ideal: 145, max: 210)
+                TableColumn("PID") { entry in
+                    Text(String(entry.pid)).monospacedDigit()
+                }.width(min: 58, ideal: 72, max: 90)
+                TableColumn("调用方法") { entry in
+                    Text(entry.method).font(.system(.caption, design: .monospaced))
+                        .lineLimit(1).truncationMode(.middle).help(entry.method)
+                }.width(min: 170, ideal: 245)
+                TableColumn("指纹字段") { entry in
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(entry.fingerprintTitle).font(.callout)
+                        Text(entry.fingerprint).font(.caption2).foregroundStyle(.secondary)
+                            .lineLimit(1).truncationMode(.middle)
+                    }.help(entry.fingerprint)
+                }.width(min: 130, ideal: 170)
+                TableColumn("返回字段") { entry in
+                    Text(entry.value.isEmpty ? "—" : entry.value)
+                        .font(.system(.caption, design: .monospaced))
+                        .lineLimit(1).truncationMode(.middle).help(entry.value)
+                        .textSelection(.enabled)
+                }.width(min: 140, ideal: 205)
+            }
+            .accessibilityIdentifier("call-log-table")
+            .overlay {
+                if store.callLogs.isEmpty {
+                    Text("这一天还没有设备指纹调用记录。启动程序、运行终端命令或连接已有进程后，记录会自动显示。")
+                        .foregroundStyle(.secondary).multilineTextAlignment(.center).padding(36)
+                } else if store.filteredCallLogs.isEmpty {
+                    Text("没有匹配“\(store.callLogQuery)”的调用记录。")
+                        .foregroundStyle(.secondary).multilineTextAlignment(.center).padding(36)
+                }
+            }
+            Text("只记录成功替换后的返回字段，不保存替换前的真实值。日志按天存于 \(store.store.callLogDirectory.path)，文件权限仅当前用户可读写。")
+                .font(.caption).foregroundStyle(.secondary)
+        }.padding(24)
+        .onAppear { store.startCallLogUpdates() }
+        .onDisappear { store.stopCallLogUpdates() }
     }
     private var historyPage: some View {
         VStack(alignment: .leading, spacing: 16) {

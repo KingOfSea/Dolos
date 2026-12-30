@@ -39,17 +39,14 @@ rpc.exports = {
             if (!setValue(Memory.allocUtf8String(key), Memory.allocUtf8String(value))) throw new Error('Configuration allocation failed');
         }
         initialize();
-        const swiftGetter = Module.findGlobalExportByName('$s8StoreKit10StorefrontV11countryCodeSSvg');
-        if (swiftGetter) {
-            const replacement = library.getExportByName('spoof_storefront_swift_country_code');
-            try {
-                const original = Interceptor.replaceFast(swiftGetter, replacement);
-                library.getExportByName('orig_storefront_swift_country_code').writePointer(original);
-                installed.push(swiftGetter);
-            } catch (fastError) {
-                Interceptor.replace(swiftGetter, replacement);
-                library.getExportByName('orig_storefront_swift_country_code').writePointer(swiftGetter);
-                installed.push(swiftGetter);
+        if (configuration.SPOOF_STOREFRONT_COUNTRY_CODE) {
+            for (const [property, name] of [['11countryCode', 'country_code'], ['2id', 'id']]) {
+                const target = Module.findGlobalExportByName('$s8StoreKit10StorefrontV' + property + 'SSvg');
+                if (!target) continue;
+                targets.push({
+                    target, replacement: library.getExportByName('spoof_storefront_swift_' + name),
+                    aliases: [library.getExportByName('orig_storefront_swift_' + name)]
+                });
             }
         }
         for (const item of targets) {

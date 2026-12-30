@@ -310,6 +310,31 @@ struct LaunchProgram: Identifiable, Codable, Equatable {
 }
 
 /* ---- 区域预设 ---- */
+// The Xcode payload is a projection of the selected region, never a second
+// editable source of truth. Older files only need region.presetID.
+struct StoreKitConfiguration: Encodable, Equatable {
+    let identifier = "74207252-8315-47C5-A1ED-A02C88D45129"
+    let version = ["major": 3, "minor": 0]
+    let products: [String] = []
+    let nonRenewingSubscriptions: [String] = []
+    let subscriptionGroups: [String] = []
+    let settings: Settings
+
+    struct Settings: Encodable, Equatable {
+        let country: String
+        let locale: String
+        enum CodingKeys: String, CodingKey {
+            case country = "_storefront", locale = "_locale"
+        }
+    }
+
+    func exportedData() throws -> Data {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        return try encoder.encode(self)
+    }
+}
+
 struct RegionPreset: Identifiable, Codable, Equatable {
     var id: String       /* 如 "US", "CN", "JP" */
     var name: String     /* 显示名："美国"、"新加坡" */
@@ -323,22 +348,14 @@ struct RegionPreset: Identifiable, Codable, Equatable {
     var wifi6GHz: Bool           /* 该地区支持 Wi-Fi 6E / 6GHz */
 
     // StoreKit 使用 ISO 3166-1 alpha-3，与设备产地、无线设置和自定义语言无关。
-    private static let storefrontCodes = [
-        "US": "USA", "CN": "CHN", "SG": "SGP", "JP": "JPN",
-        "HK": "HKG", "KR": "KOR", "AU": "AUS", "GB": "GBR",
-        "DE": "DEU", "FR": "FRA", "CA": "CAN", "TW": "TWN"
-    ]
-    var storefrontCountryCode: String? { Self.storefrontCodes[id] }
-
-    func storeKitConfiguration() throws -> Data {
-        guard let code = storefrontCountryCode else { throw AppError.message("该地区没有 App Store 国家码。") }
-        let file: [String: Any] = [
-            "identifier": "74207252-8315-47C5-A1ED-A02C88D45129",
-            "version": ["major": 3, "minor": 0],
-            "settings": ["_storefront": code, "_locale": localeID],
-            "products": [], "nonRenewingSubscriptions": [], "subscriptionGroups": []
-        ]
-        return try JSONSerialization.data(withJSONObject: file, options: [.prettyPrinted, .sortedKeys])
+    var storefrontCountryCode: String? {
+        dolos_storefront(id).map { String(cString: $0.pointee.country) }
+    }
+    var storefrontID: String? {
+        dolos_storefront(id).map { String(cString: $0.pointee.identifier) }
+    }
+    var storeKit: StoreKitConfiguration? {
+        storefrontCountryCode.map { StoreKitConfiguration(settings: .init(country: $0, locale: localeID)) }
     }
 
     // 临时分组仅用于 Dolos 预设，不代表驱动实测值。
@@ -407,7 +424,6 @@ struct RegionPreset: Identifiable, Codable, Equatable {
         return [
             "SPOOF_REGION_INFO": regionInfo,
             "SPOOF_COUNTRY_OF_ORIGIN": countryOfOrigin,
-            "SPOOF_STOREFRONT_COUNTRY_CODE": countryOfOrigin,
             "SPOOF_WIFI_COUNTRY_CODE": id,
         ]
     }
@@ -531,8 +547,70 @@ struct TargetConfiguration: Codable, Equatable {
     var directory = ""
     var pid = ""
     var processName = ""
-    // Older files store only the current selection. Keep those keys for compatibility.
+    // Runtime-only process state. It is deliberately never restored from disk.
     private(set) var processEntries: [ProcessEntry]?
+
+    private enum CodingKeys: String, CodingKey {
+        case mode, program, arguments, directory, pid, processName, processEntries, python, verbose, ifconfigMAC
+    }
+
+    init(mode: TargetMode = .launch, program: String = "", arguments: String = "", directory: String = "",
+         pid: String = "", processName: String = "", processEntries: [ProcessEntry]? = nil,
+         python: String = "", verbose: Bool = false, ifconfigMAC: Bool? = nil) {
+        self.mode = mode
+        self.program = program
+        self.arguments = arguments
+        self.directory = directory
+        self.pid = pid
+        self.processName = processName
+        self.processEntries = processEntries
+        self.python = python
+        self.verbose = verbose
+        self.ifconfigMAC = ifconfigMAC
+    }
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        mode = .launch
+        program = try values.decodeIfPresent(String.self, forKey: .program) ?? ""
+        arguments = try values.decodeIfPresent(String.self, forKey: .arguments) ?? ""
+        directory = try values.decodeIfPresent(String.self, forKey: .directory) ?? ""
+        pid = ""
+        processName = ""
+        processEntries = nil
+        python = try values.decodeIfPresent(String.self, forKey: .python) ?? ""
+        verbose = try values.decodeIfPresent(Bool.self, forKey: .verbose) ?? false
+        ifconfigMAC = try values.decodeIfPresent(Bool.self, forKey: .ifconfigMAC)
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var values = encoder.container(keyedBy: CodingKeys.self)
+        // Keep explicit empty legacy values so older versions can still read the file.
+        try values.encode(TargetMode.launch, forKey: .mode)
+        try values.encode(program, forKey: .program)
+        try values.encode(arguments, forKey: .arguments)
+        try values.encode(directory, forKey: .directory)
+        try values.encode("", forKey: .pid)
+        try values.encode("", forKey: .processName)
+        try values.encode(python, forKey: .python)
+        try values.encode(verbose, forKey: .verbose)
+        try values.encodeIfPresent(ifconfigMAC, forKey: .ifconfigMAC)
+    }
+
+    mutating func clearRuntimeProcessState() {
+        mode = .launch
+        pid = ""
+        processName = ""
+        processEntries = nil
+    }
+
+    mutating func inheritRuntimeProcessState(from source: TargetConfiguration) {
+        mode = source.mode
+        pid = source.pid
+        processName = source.processName
+        processEntries = source.processEntries
+    }
+
     var listedProcesses: [ProcessEntry] {
         if let processEntries { return processEntries }
         return pid.isEmpty && processName.isEmpty ? [] : [ProcessEntry(pid: pid, name: processName)]
@@ -601,7 +679,7 @@ struct AppConfiguration: Codable, Equatable {
     var savedAt: Date?
 
     enum CodingKeys: String, CodingKey {
-        case version, enabled, fields, target, region, security, programs, savedAt
+        case version, enabled, fields, target, region, security, programs, savedAt, storeKit
     }
     init(fields: [IdentityField], target: TargetConfiguration = TargetConfiguration(), savedAt: Date? = nil) {
         self.fields = fields
@@ -630,6 +708,7 @@ struct AppConfiguration: Codable, Equatable {
         try c.encode(fields, forKey: .fields)
         try c.encode(target, forKey: .target)
         try c.encode(region, forKey: .region)
+        try c.encodeIfPresent(storeKit, forKey: .storeKit)
         try c.encode(security, forKey: .security)
         try c.encode(programs, forKey: .programs)
         try c.encode(savedAt, forKey: .savedAt)
@@ -668,6 +747,7 @@ struct AppConfiguration: Codable, Equatable {
     var fieldErrors: [String] {
         fields.filter(\.enabled).compactMap { field in field.valueError.map { field.title + "：" + $0 } }
     }
+    var storeKit: StoreKitConfiguration? { enabled ? activeRegionPreset?.storeKit : nil }
     var activeRegionPreset: RegionPreset? {
         guard region.enabled else { return nil }
         return RegionPreset.all.first { $0.id == region.presetID }
@@ -726,6 +806,7 @@ struct AppConfiguration: Codable, Equatable {
         }
         if let preset = activeRegionPreset {
             result.merge(preset.environment) { _, new in new }
+            result["SPOOF_STOREFRONT_COUNTRY_CODE"] = storeKit?.settings.country
             let localized = region.resolved(preset)
             if let timezone = localized.timezone {
                 result["SPOOF_TIMEZONE"] = timezone
@@ -775,28 +856,13 @@ extension String {
 
 struct ConfigurationStore {
     let url: URL
-    var storeKitURL: URL { url.appendingPathExtension("storekit") }
-
-    func syncStoreKit(_ config: AppConfiguration) throws {
-        guard config.enabled, let preset = config.activeRegionPreset else { return }
-        let data = try preset.storeKitConfiguration()
-        if FileManager.default.fileExists(atPath: storeKitURL.path) {
-            let previous = try Data(contentsOf: storeKitURL)
-            if previous == data { return }
-            // Never overwrite a user-edited product catalog or an unrelated file.
-            guard try RegionPreset.all.contains(where: { try $0.storeKitConfiguration() == previous }) else {
-                throw AppError.message("同名文件已被编辑，请先将它移到其他位置。\n\(storeKitURL.path)")
-            }
-        }
-        try writePrivate(data, to: storeKitURL)
-    }
-
     static var standardURL: URL {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("dolos", isDirectory: true).appendingPathComponent("config.json")
     }
-    /* 历史目录：与 config.json 同目录下的 History/ */
+    /* 历史与调用日志都跟自定义配置文件走，便于测试隔离和迁移。 */
     var historyDirectory: URL { url.deletingLastPathComponent().appendingPathComponent("History", isDirectory: true) }
+    var callLogDirectory: URL { url.deletingLastPathComponent().appendingPathComponent("CallLogs", isDirectory: true) }
     func load() throws -> AppConfiguration? {
         guard FileManager.default.fileExists(atPath: url.path) else { return nil }
         let config = try JSONDecoder().decode(AppConfiguration.self, from: Data(contentsOf: url))
@@ -913,17 +979,31 @@ struct LaunchPlan {
     static var cleanEnvironment: [String: String] {
         ProcessInfo.processInfo.environment.filter { !$0.key.hasPrefix("SPOOF_") && !$0.key.hasPrefix("DYLD_") }
     }
-    static func build(config: AppConfiguration, engine: EnginePaths, attachingPID: Int32? = nil) throws -> LaunchPlan {
+    static func executablePath(pid: Int32) -> String? {
+        var buffer = [CChar](repeating: 0, count: Int(PATH_MAX))
+        guard proc_pidpath(pid, &buffer, UInt32(buffer.count)) > 0 else { return nil }
+        return String(cString: buffer)
+    }
+    static func build(config: AppConfiguration, engine: EnginePaths, attachingPID: Int32? = nil,
+                      callLogDirectory: URL? = nil) throws -> LaunchPlan {
         if let error = config.configurationError { throw AppError.message(error) }
         if config.usesEngine { _ = try MACAddressPolicy.assignments(config: config) }
         let target = config.target
         var environment = cleanEnvironment
+        var spoofEnvironment = config.environment
+        if config.usesEngine, let callLogDirectory {
+            spoofEnvironment["SPOOF_CALL_LOG_DIR"] = callLogDirectory.path
+            environment["SPOOF_CALL_LOG_DIR"] = callLogDirectory.path
+        }
         if target.mode == .attach {
             guard config.usesEngine else { throw AppError.message("连接已有进程需要打开总开关并启用至少一项注入设置。") }
             guard let pid = attachingPID ?? Int32(target.pid), pid > 0, pid != getpid(), kill(pid, 0) == 0 else { throw AppError.message("目标 PID 无效、已退出，或当前用户无权访问。请重新选择进程。") }
             let python = try resolveProgram(target.python)
             guard FileManager.default.fileExists(atPath: engine.attachLibrary.path) else { throw AppError.message("缺少附加引擎，请重新构建应用。") }
-            let payload: [String: Any] = ["pid": pid, "library": engine.attachLibrary.path, "script": engine.script.path, "config": config.environment]
+            if callLogDirectory != nil, let caller = executablePath(pid: pid) {
+                spoofEnvironment["SPOOF_CALLER"] = caller
+            }
+            let payload: [String: Any] = ["pid": pid, "library": engine.attachLibrary.path, "script": engine.script.path, "config": spoofEnvironment]
             var input = try JSONSerialization.data(withJSONObject: payload)
             input.append(10)
             environment["PYTHONUNBUFFERED"] = "1"
@@ -944,7 +1024,8 @@ struct LaunchPlan {
                               directory: working, input: nil, targetExecutable: executable)
         }
         guard FileManager.default.isExecutableFile(atPath: engine.wrapper.path), FileManager.default.fileExists(atPath: engine.library.path) else { throw AppError.message("内置启动器或注入库缺失，请重新构建应用。") }
-        environment.merge(config.environment) { _, new in new }
+        if callLogDirectory != nil { spoofEnvironment["SPOOF_CALLER"] = executable.path }
+        environment.merge(spoofEnvironment) { _, new in new }
         environment["SPOOF_LIB"] = engine.library.path
         return LaunchPlan(executable: engine.wrapper, arguments: ["--", executable.path] + target.argumentList, environment: environment, directory: working, input: nil, targetExecutable: executable)
     }

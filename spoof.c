@@ -37,6 +37,9 @@
  *   SPOOF_KBD_SERIAL         内置键盘/触控板序列号
  *   SPOOF_TOUCHID_SERIAL     Touch ID 传感器序列号
  *   SPOOF_VERBOSE=1          每次改写打到 stderr
+ *   SPOOF_CALL_LOG_DIR       按天静默写 JSONL 调用记录，不污染目标控制台
+ *   SPOOF_CALL_CONSOLE=1     可选调试：向 stderr 输出 [dolos] 调用记录
+ *   SPOOF_CALLER             Dolos 原始目标程序，避免解释器脚本只显示 zsh/bash
  */
 #include <stdint.h>
 #include <stdio.h>
@@ -65,6 +68,8 @@ typedef struct stat spoof_stat_t;
 #include <sys/socket.h>
 #include <sys/sysctl.h>
 #include <uuid/uuid.h>
+#include <time.h>
+#include <libproc.h>
 
 #include <IOKit/IOKitLib.h>
 #include <CoreFoundation/CoreFoundation.h>
@@ -144,6 +149,161 @@ extern char *realpath_legacy(const char *path, char *resolved) __asm("_realpath"
     } _interpose_##_replacee __attribute__((section("__DATA,__interpose"))) = { \
         (const void *)&_replacement, (const void *)&_replacee                  \
     };
+
+/* ------------------------------------------------------- 调用日志
+ * 只记录实际发生的设备指纹改写及其返回值，不记录改写前的真实值。GUI、
+ * 终端与 Frida 共用此出口；JSONL 按本地日期静默追加，控制台调试默认关闭。 */
+static char *call_log_json_string(const char *value)
+{
+    if (!value) value = "";
+    size_t length = strlen(value);
+    char *escaped = malloc(length * 6 + 1);
+    if (!escaped) return NULL;
+    char *out = escaped;
+    for (size_t i = 0; i < length; ++i) {
+        unsigned char c = (unsigned char)value[i];
+        switch (c) {
+        case '"': *out++ = '\\'; *out++ = '"'; break;
+        case '\\': *out++ = '\\'; *out++ = '\\'; break;
+        case '\b': *out++ = '\\'; *out++ = 'b'; break;
+        case '\f': *out++ = '\\'; *out++ = 'f'; break;
+        case '\n': *out++ = '\\'; *out++ = 'n'; break;
+        case '\r': *out++ = '\\'; *out++ = 'r'; break;
+        case '\t': *out++ = '\\'; *out++ = 't'; break;
+        default:
+            if (c < 0x20) {
+                snprintf(out, 7, "\\u%04x", c);
+                out += 6;
+            } else *out++ = (char)c;
+        }
+    }
+    *out = '\0';
+    return escaped;
+}
+
+/* Shells and Apple system utilities are usually children of the CLI that
+ * requested the work. If another launcher injected us without SPOOF_CALLER,
+ * walk their parents to the nearest real command instead of reporting bash. */
+static int call_caller_is_forwarder(const char *path)
+{
+    if (!path || !*path) return 0;
+    const char *name = strrchr(path, '/');
+    name = name ? name + 1 : path;
+    static const char *shells[] = { "sh", "bash", "zsh", "dash", "ksh", "csh", "tcsh", "fish" };
+    for (size_t i = 0; i < sizeof shells / sizeof shells[0]; ++i)
+        if (strcmp(name, shells[i]) == 0) return 1;
+    return strncmp(path, "/bin/", 5) == 0 || strncmp(path, "/sbin/", 6) == 0 ||
+           strncmp(path, "/usr/bin/", 9) == 0 || strncmp(path, "/usr/sbin/", 10) == 0;
+}
+
+static const char *call_caller_path(char *path, size_t capacity)
+{
+    pid_t current = getpid();
+    if (proc_pidpath(current, path, (uint32_t)capacity) <= 0) {
+        const char *fallback = getprogname();
+        return fallback && *fallback ? fallback : "unknown";
+    }
+    if (!call_caller_is_forwarder(path)) return path;
+    pid_t parent = getppid();
+    for (int depth = 0; depth < 32 && parent > 1; ++depth) {
+        struct proc_bsdshortinfo info;
+        if (proc_pidinfo(parent, PROC_PIDT_SHORTBSDINFO, 0, &info,
+                         (int)sizeof info) != (int)sizeof info) break;
+        char candidate[PROC_PIDPATHINFO_MAXSIZE];
+        if (proc_pidpath(parent, candidate, sizeof candidate) > 0 &&
+            !call_caller_is_forwarder(candidate)) {
+            snprintf(path, capacity, "%s", candidate);
+            return path;
+        }
+        pid_t next = (pid_t)info.pbsi_ppid;
+        if (next == parent) break;
+        parent = next;
+    }
+    return path;
+}
+
+static char g_call_caller[PROC_PIDPATHINFO_MAXSIZE];
+static pthread_once_t g_call_caller_once = PTHREAD_ONCE_INIT;
+static void cache_call_caller(void)
+{
+    const char *resolved = call_caller_path(g_call_caller, sizeof g_call_caller);
+    if (resolved != g_call_caller) snprintf(g_call_caller, sizeof g_call_caller, "%s", resolved);
+}
+
+/* system_profiler forks a same-named worker and the intermediate parent may
+ * exit before the worker's first hooked API. Capture ancestry before main(). */
+__attribute__((constructor)) static void prime_call_caller(void)
+{
+    const char *directory = getenv("SPOOF_CALL_LOG_DIR");
+    if (directory && *directory) pthread_once(&g_call_caller_once, cache_call_caller);
+}
+
+static void record_call(const char *method, const char *fingerprint, const char *value)
+{
+    const char *directory = getenv("SPOOF_CALL_LOG_DIR");
+    if (!directory || !*directory) return;
+    struct timespec now;
+    if (clock_gettime(CLOCK_REALTIME, &now) != 0) return;
+    time_t seconds = now.tv_sec;
+    struct tm local;
+    if (!localtime_r(&seconds, &local)) return;
+    char day[16], stamp[40], zone[16];
+    if (!strftime(day, sizeof day, "%Y-%m-%d", &local) ||
+        !strftime(stamp, sizeof stamp, "%Y-%m-%dT%H:%M:%S", &local) ||
+        !strftime(zone, sizeof zone, "%z", &local)) return;
+    const char *process = getprogname();
+    if (!process || !*process) process = "unknown";
+    const char *caller = getenv("SPOOF_CALLER");
+    if (!caller || !*caller) {
+        pthread_once(&g_call_caller_once, cache_call_caller);
+        caller = g_call_caller;
+    }
+    if (!value) value = "";
+    int pid = (int)getpid();
+    const char *console = getenv("SPOOF_CALL_CONSOLE");
+    if (console && strcmp(console, "1") == 0)
+        fprintf(stderr, "[dolos] %s.%03ld%s process=%s caller=%s pid=%d method=%s fingerprint=%s value=%s\n",
+                stamp, now.tv_nsec / 1000000, zone, process, caller, pid, method, fingerprint, value);
+
+    char *escaped_process = call_log_json_string(process);
+    char *escaped_caller = call_log_json_string(caller);
+    char *escaped_method = call_log_json_string(method);
+    char *escaped_fingerprint = call_log_json_string(fingerprint);
+    char *escaped_value = call_log_json_string(value);
+    char *line = NULL;
+    if (escaped_process && escaped_caller && escaped_method && escaped_fingerprint && escaped_value)
+        asprintf(&line, "{\"timestamp\":\"%s.%03ld%s\",\"pid\":%d,\"process\":\"%s\",\"caller\":\"%s\",\"method\":\"%s\",\"fingerprint\":\"%s\",\"value\":\"%s\"}\n",
+                 stamp, now.tv_nsec / 1000000, zone, pid, escaped_process, escaped_caller,
+                 escaped_method, escaped_fingerprint, escaped_value);
+    free(escaped_process);
+    free(escaped_caller);
+    free(escaped_method);
+    free(escaped_fingerprint);
+    free(escaped_value);
+    if (!line) return;
+
+    size_t path_length = strlen(directory) + sizeof day + 9;
+    char *path = malloc(path_length);
+    if (path) {
+        snprintf(path, path_length, "%s/%s.jsonl", directory, day);
+        mkdir(directory, 0700); /* The configuration directory already exists. */
+        int fd = open(path, O_APPEND | O_CREAT | O_WRONLY | O_CLOEXEC, 0600);
+        if (fd >= 0) {
+            (void)write(fd, line, strlen(line)); /* One append per event, shared by processes. */
+            close(fd);
+        }
+        free(path);
+    }
+    free(line);
+}
+
+static void record_mac_call(const char *method, const char *fingerprint, const unsigned char mac[6])
+{
+    char value[18];
+    snprintf(value, sizeof value, "%02X:%02X:%02X:%02X:%02X:%02X",
+             mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+    record_call(method, fingerprint, value);
+}
 
 /* ------------------------------------------------------------------ 配置 */
 
@@ -917,7 +1077,8 @@ static const char *spoof_component_string_for(const char *key, io_registry_entry
 
 /* 需要改写时返回 +1 的新值；无需改写时原样返回 val（不改变引用计数）。
  * 调用方负责在 nv != val 时 release 掉自己持有的旧值。 */
-static CFTypeRef rewrite_value(io_registry_entry_t entry, CFStringRef key, CFTypeRef val, CFAllocatorRef alloc)
+static CFTypeRef rewrite_value(io_registry_entry_t entry, CFStringRef key, CFTypeRef val,
+                               CFAllocatorRef alloc, const char *method)
 {
     if (!val || !key) return val;
 
@@ -939,6 +1100,7 @@ static CFTypeRef rewrite_value(io_registry_entry_t entry, CFStringRef key, CFTyp
         free(buf);
         if (!n) return val;
         if (g_cfg.verbose) fprintf(stderr, "[spoof] unique-chip-id -> %s\n", g_cfg.ecid_hex);
+        record_call(method, kbuf, g_cfg.ecid_hex);
         return n;
     }
 
@@ -956,6 +1118,7 @@ static CFTypeRef rewrite_value(io_registry_entry_t entry, CFStringRef key, CFTyp
         free(buf);
         if (!n) return val;
         if (g_cfg.verbose) fprintf(stderr, "[spoof] unique-device-id -> ECID %s\n", g_cfg.ecid_hex);
+        record_call(method, kbuf, g_cfg.ecid_hex);
         return n;
     }
 
@@ -973,6 +1136,7 @@ static CFTypeRef rewrite_value(io_registry_entry_t entry, CFStringRef key, CFTyp
         free(buf);
         if (!n) return val;
         if (g_cfg.verbose) fprintf(stderr, "[spoof] mac-address-wifi0 -> Wi-Fi MAC\n");
+        record_mac_call(method, kbuf, g_cfg.wifi_mac);
         return n;
     }
 
@@ -990,6 +1154,7 @@ static CFTypeRef rewrite_value(io_registry_entry_t entry, CFStringRef key, CFTyp
         free(buf);
         if (!n) return val;
         if (g_cfg.verbose) fprintf(stderr, "[spoof] mac-address-bluetooth0 -> BT MAC\n");
+        record_mac_call(method, kbuf, g_cfg.bt_mac);
         return n;
     }
 
@@ -1008,6 +1173,7 @@ static CFTypeRef rewrite_value(io_registry_entry_t entry, CFStringRef key, CFTyp
         CFDataRef replacement = CFDataCreate(alloc_or_default(alloc), buffer, length);
         if (!replacement) return val;
         if (g_cfg.verbose) fprintf(stderr, "[spoof] bluetooth local-mac-address -> BT MAC\n");
+        record_mac_call(method, kbuf, g_cfg.bt_mac);
         return replacement;
     }
 
@@ -1026,6 +1192,7 @@ static CFTypeRef rewrite_value(io_registry_entry_t entry, CFStringRef key, CFTyp
         free(buf);
         if (!n) return val;
         if (g_cfg.verbose) fprintf(stderr, "[spoof] bluetoothInternalControllerInfo -> BT MAC\n");
+        record_mac_call(method, kbuf, g_cfg.bt_mac);
         return n;
     }
 
@@ -1047,6 +1214,7 @@ static CFTypeRef rewrite_value(io_registry_entry_t entry, CFStringRef key, CFTyp
         free(buf);
         if (!n) return val;
         if (g_cfg.verbose) fprintf(stderr, "[spoof] AppleSandDollar SerialNumber -> Touch ID (binary)\n");
+        record_call(method, kbuf, g_cfg.touchid_serial);
         return n;
     }
 
@@ -1058,6 +1226,7 @@ static CFTypeRef rewrite_value(io_registry_entry_t entry, CFStringRef key, CFTyp
                                                   kCFStringEncodingUTF8);
         if (!n) return val;
         if (g_cfg.verbose) fprintf(stderr, "[spoof] %s -> %s\n", kbuf, s);
+        record_call(method, kbuf, s);
         return n;
     }
 
@@ -1068,6 +1237,7 @@ static CFTypeRef rewrite_value(io_registry_entry_t entry, CFStringRef key, CFTyp
         CFTypeRef n = rewrite_data_as_ascii((CFDataRef)val, ds, alloc);
         if (n != (CFTypeRef)val) {
             if (g_cfg.verbose) fprintf(stderr, "[spoof] %s(data) -> %s\n", kbuf, ds);
+            record_call(method, kbuf, ds);
             return n;
         }
         return val;
@@ -1091,6 +1261,7 @@ static CFTypeRef rewrite_value(io_registry_entry_t entry, CFStringRef key, CFTyp
             CFDataRef replacement = CFDataCreate(alloc_or_default(alloc), buffer, length);
             if (!replacement) return val;
             if (g_cfg.verbose) fprintf(stderr, "[spoof] Wi-Fi local-mac-address -> Wi-Fi MAC (explicit)\n");
+            record_mac_call(method, kbuf, g_cfg.wifi_mac);
             return replacement;
         }
         int offset = mac_data_offset(val);
@@ -1107,13 +1278,15 @@ static CFTypeRef rewrite_value(io_registry_entry_t entry, CFStringRef key, CFTyp
         CFDataRef replacement = CFDataCreate(alloc_or_default(alloc), buffer, length);
         if (!replacement) return val;
         if (g_cfg.verbose) fprintf(stderr, "[spoof] %s -> IOKit MAC\n", kbuf);
+        record_mac_call(method, kbuf, mac);
         return replacement;
     }
 
     return val;
 }
 
-static void rewrite_dict(io_registry_entry_t entry, CFMutableDictionaryRef dict, CFAllocatorRef alloc)
+static void rewrite_dict(io_registry_entry_t entry, CFMutableDictionaryRef dict,
+                         CFAllocatorRef alloc, const char *method)
 {
     if (!dict) return;
 
@@ -1131,7 +1304,7 @@ static void rewrite_dict(io_registry_entry_t entry, CFMutableDictionaryRef dict,
     CFDictionaryGetKeysAndValues(dict, keys, vals);
     for (CFIndex i = 0; i < n; i++) {
         if (CFGetTypeID(keys[i]) != CFStringGetTypeID()) continue;
-        CFTypeRef nv = rewrite_value(entry, (CFStringRef)keys[i], (CFTypeRef)vals[i], alloc);
+        CFTypeRef nv = rewrite_value(entry, (CFStringRef)keys[i], (CFTypeRef)vals[i], alloc, method);
         if (nv != vals[i]) {
             CFDictionarySetValue(dict, keys[i], nv);
             CFRelease(nv);
@@ -1149,7 +1322,7 @@ CFTypeRef my_IORegistryEntryCreateCFProperty(io_registry_entry_t entry,
 {
     spoof_init();
     CFTypeRef v = IORegistryEntryCreateCFProperty(entry, key, allocator, options);
-    CFTypeRef nv = rewrite_value(entry, key, v, allocator);
+    CFTypeRef nv = rewrite_value(entry, key, v, allocator, "IORegistryEntryCreateCFProperty");
     if (nv != v) CFRelease(v);
     return nv;
 }
@@ -1162,7 +1335,7 @@ CFTypeRef my_IORegistryEntrySearchCFProperty(io_registry_entry_t entry,
 {
     spoof_init();
     CFTypeRef v = IORegistryEntrySearchCFProperty(entry, plane, key, allocator, options);
-    CFTypeRef nv = rewrite_value(entry, key, v, allocator);
+    CFTypeRef nv = rewrite_value(entry, key, v, allocator, "IORegistryEntrySearchCFProperty");
     if (nv != v) CFRelease(v);
     return nv;
 }
@@ -1176,7 +1349,7 @@ kern_return_t my_IORegistryEntryCreateCFProperties(io_registry_entry_t entry,
     kern_return_t kr = IORegistryEntryCreateCFProperties(entry, properties,
                                                          allocator, options);
     if (kr == KERN_SUCCESS && properties && *properties)
-        rewrite_dict(entry, *properties, allocator);
+        rewrite_dict(entry, *properties, allocator, "IORegistryEntryCreateCFProperties");
     return kr;
 }
 
@@ -1247,6 +1420,7 @@ int my_gethostuuid(uuid_t id, const struct timespec *wait)
             memcpy(id, u, sizeof(uuid_t));
             if (g_cfg.verbose)
                 fprintf(stderr, "[spoof] gethostuuid -> %s\n", g_cfg.uuid);
+            record_call("gethostuuid", "IOPlatformUUID", g_cfg.uuid);
         }
     }
     return r;
@@ -1262,6 +1436,7 @@ int my_gethostname(char *name, int namelen)
         snprintf(name, (size_t)namelen, "%s", g_cfg.hostname);
         if (g_cfg.verbose)
             fprintf(stderr, "[spoof] gethostname -> %s\n", g_cfg.hostname);
+        record_call("gethostname", "kern.hostname", g_cfg.hostname);
     }
     return r;
 }
@@ -1292,6 +1467,8 @@ static void patch_sysctl_string(int *name, u_int namelen,
     *oldlenp = copy;
     if (g_cfg.verbose)
         fprintf(stderr, "[spoof] sysctl[%d,%d] -> %s\n", name[0], name[1], repl);
+    record_call("sysctl", name[0] == CTL_KERN ? "kern.hostname" :
+                (name[1] == HW_MODEL ? "hw.model" : "hw.machine"), repl);
 }
 
 int my_sysctl(int *name, u_int namelen, void *oldp, size_t *oldlenp,
@@ -1337,6 +1514,7 @@ int my_sysctlbyname(const char *sname, void *oldp, size_t *oldlenp,
         *oldlenp = copy;
         if (g_cfg.verbose)
             fprintf(stderr, "[spoof] sysctlbyname(%s) -> %s\n", sname, repl);
+        record_call("sysctlbyname", sname, repl);
     }
     return r;
 }
@@ -1363,6 +1541,7 @@ int my_getattrlist(const char *path, struct attrlist *attrList,
     memcpy(p, u, sizeof(uuid_t));
     if (g_cfg.verbose)
         fprintf(stderr, "[spoof] getattrlist(%s) UUID -> %s\n", path, g_cfg.disk_uuid);
+    record_call("getattrlist", "ATTR_VOL_UUID", g_cfg.disk_uuid);
     return r;
 }
 

@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from datetime import datetime
 
 for key in list(os.environ):
     if key.startswith(("SPOOF_", "DYLD_")):
@@ -103,6 +104,120 @@ with tempfile.TemporaryDirectory(prefix="dolos-terminal-") as directory:
     baseline_probe = subprocess.check_output([str(engine / "probe")], text=True, env={k:v for k,v in os.environ.items() if not k.startswith(("SPOOF_", "DYLD_"))})
     probe = run(engine / "probe")
     check(probe.returncode == 0, "real engine probe runs")
+    daily_log = root / "CallLogs" / (datetime.now().astimezone().strftime("%Y-%m-%d") + ".jsonl")
+    call_records = [json.loads(line) for line in daily_log.read_text().splitlines()] if daily_log.exists() else []
+    check(any(row["process"] == "probe" and row["caller"] == str(engine / "probe") and
+              row["method"] == "IORegistryEntryCreateCFProperty" and row["fingerprint"] == "IOPlatformUUID" and
+              row["value"] == values[0][2] and row["pid"] > 0 for row in call_records),
+          "terminal launch writes caller, process, API, fingerprint and return value")
+    script = root / "zsh caller"
+    script.write_text(f"#!/bin/zsh\n{json.dumps(str(engine / 'probe'), ensure_ascii=False)}\n")
+    script.chmod(0o755)
+    scripted = run(script)
+    check(scripted.returncode == 0,
+          f"zsh shebang fixture runs: rc={scripted.returncode}, stderr={scripted.stderr!r}, stdout={scripted.stdout!r}")
+    call_records = [json.loads(line) for line in daily_log.read_text().splitlines()]
+    check(any(row["process"] == "probe" and row["caller"] == str(script) and
+              row["value"] == values[0][2] for row in call_records),
+          "final caller survives zsh interpretation and child probe execution")
+
+    # Simulate another launcher (for example Dodonai) injecting Codex without
+    # SPOOF_CALLER. Shells and system utilities must resolve to their Codex parent.
+    parent_source = root / "caller_parent.c"
+    parent_source.write_text(r'''
+#include <sys/wait.h>
+#include <unistd.h>
+int main(int argc, char **argv) {
+    if (argc != 2) return 64;
+    pid_t child = fork();
+    if (child < 0) return 70;
+    if (child == 0) {
+        execl("/bin/bash", "bash", "--noprofile", "--norc", "-i", "-c", argv[1], (char *)0);
+        _exit(127);
+    }
+    int status = 0;
+    if (waitpid(child, &status, 0) < 0) return 71;
+    if (WIFEXITED(status)) return WEXITSTATUS(status);
+    if (WIFSIGNALED(status)) return 128 + WTERMSIG(status);
+    return 1;
+}
+''')
+    codex = root / "codex"
+    subprocess.run(["xcrun", "clang", str(parent_source), "-o", str(codex)],
+                   check=True, capture_output=True)
+    codex_env = dict(output["env"])
+    codex_env.pop("SPOOF_CALLER", None)
+    before_calls = len(call_records)
+    codex_command = json.dumps(str(engine / "probe"), ensure_ascii=False) + "; /usr/bin/uname -n >/dev/null"
+    codex_run = subprocess.run([str(codex), codex_command], cwd=root, env=codex_env,
+                               capture_output=True, text=True, timeout=15)
+    check(codex_run.returncode == 0,
+          f"Codex parent fixture runs: rc={codex_run.returncode}, stderr={codex_run.stderr!r}")
+    call_records = [json.loads(line) for line in daily_log.read_text().splitlines()]
+    codex_records = call_records[before_calls:]
+    codex_path = str(codex.resolve())
+    check(any(row["process"] == "bash" and row["caller"] == codex_path for row in codex_records),
+          "bash without SPOOF_CALLER resolves its Codex parent: " +
+          repr(sorted(set((row["process"], row["caller"], row["pid"]) for row in codex_records))))
+    check(any(row["process"] == "probe" and row["caller"] == str(engine / "probe") for row in codex_records),
+          "non-shell child probe retains its own executable as caller")
+    check(any(row["process"] == "uname" and row["caller"] == codex_path for row in codex_records),
+          "system utility without SPOOF_CALLER resolves its Codex parent")
+
+    # Match system_profiler's same-named worker lifecycle: the CLI parent stays
+    # alive through library initialization, then exits before the first API call.
+    orphan_shell_source = root / "orphan_shell.c"
+    orphan_shell_source.write_text(r'''
+#include <stdio.h>
+#include <unistd.h>
+int main(void) {
+    char hostname[256];
+    usleep(250000);
+    if (gethostname(hostname, sizeof(hostname)) != 0) return 70;
+    puts(hostname);
+    return 0;
+}
+''')
+    orphan_parent_source = root / "orphan_parent.c"
+    orphan_parent_source.write_text(r'''
+#include <unistd.h>
+int main(int argc, char **argv) {
+    if (argc != 2) return 64;
+    pid_t child = fork();
+    if (child < 0) return 70;
+    if (child == 0) {
+        execl(argv[1], "bash", (char *)0);
+        _exit(127);
+    }
+    usleep(50000);
+    return 0;
+}
+''')
+    orphan_bash = root / "bash"
+    orphan_parent = root / "codex-orphan"
+    subprocess.run(["xcrun", "clang", str(orphan_shell_source), "-o", str(orphan_bash)],
+                   check=True, capture_output=True)
+    subprocess.run(["xcrun", "clang", str(orphan_parent_source), "-o", str(orphan_parent)],
+                   check=True, capture_output=True)
+    before_orphan = len(call_records)
+    orphan_run = subprocess.run([str(orphan_parent), str(orphan_bash)], cwd=root, env=codex_env,
+                                capture_output=True, text=True, timeout=15)
+    check(orphan_run.returncode == 0, "orphaned shell fixture completes after its CLI parent exits")
+    call_records = [json.loads(line) for line in daily_log.read_text().splitlines()]
+    orphan_records = call_records[before_orphan:]
+    check(any(row["process"] == "bash" and row["caller"] == str(orphan_parent.resolve())
+              for row in orphan_records),
+          "caller cached at library load survives parent exit before the first API call")
+
+    check("[spoof-call]" not in probe.stderr and "[dolos]" not in probe.stderr and
+          "[spoof] 已注入" not in probe.stderr,
+          "terminal console stays silent while JSONL call logs remain available")
+    debug_env = dict(codex_env, SPOOF_CALL_CONSOLE="1")
+    debug_probe = subprocess.run([str(engine / "probe")], cwd=root, env=debug_env,
+                                 capture_output=True, text=True, timeout=15)
+    check(debug_probe.returncode == 0 and "[dolos]" in debug_probe.stderr and
+          "[spoof-call]" not in debug_probe.stderr,
+          "explicit console debugging uses the dolos marker only when requested")
     check(all(value.lower() in probe.stdout.lower() for field_id, _, value in enabled_values if field_id != "mac"), "real API probe sees explicit saved values")
     identity = dict(line.split("=", 1) for line in probe.stdout.splitlines() if line.startswith("iokitmac_"))
     observed = {}

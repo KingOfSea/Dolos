@@ -15,12 +15,26 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 ENGINE = pathlib.Path(sys.argv[1] if len(sys.argv) > 1 else ROOT).resolve()
 WRAPPER = ENGINE / "spoofwrap"
 LIBRARY = ENGINE / "libspoof.dylib"
+RUNNER = ENGINE / "dolos-run"
 PYTHON = pathlib.Path(sys.executable)
 CODES = {
     "US": "USA", "CN": "CHN", "SG": "SGP", "JP": "JPN",
     "HK": "HKG", "KR": "KOR", "AU": "AUS", "GB": "GBR",
     "DE": "DEU", "FR": "FRA", "CA": "CAN", "TW": "TWN",
 }
+STORE_IDS = {
+    "US": "143441", "CN": "143465", "SG": "143464", "JP": "143462",
+    "HK": "143463", "KR": "143466", "AU": "143460", "GB": "143444",
+    "DE": "143443", "FR": "143442", "CA": "143455", "TW": "143470",
+}
+
+
+def check_store(result, preset):
+    assert result["storekit2_country"] == result["storekit1_country"] == CODES[preset], (preset, result)
+    assert result["storekit2_id"] == STORE_IDS[preset], (preset, result)
+    assert result["storekit1_id"].split("-", 1)[0] == STORE_IDS[preset], (preset, result)
+
+
 CLEAN = {key: value for key, value in os.environ.items()
          if not key.startswith(("SPOOF_", "DYLD_"))}
 
@@ -47,19 +61,22 @@ def build_probe(directory):
     return executable
 
 
+def build_config_writer(directory):
+    executable = directory / "storefront-config"
+    subprocess.run([
+        "xcrun", "swiftc", "-swift-version", "5",
+        "-import-objc-header", str(ROOT / "region_locale.h"),
+        str(ROOT / "gui/Model.swift"), str(ROOT / "gui/TerminalIntegration.swift"),
+        str(ROOT / "tests/storefront_config.swift"), "-o", str(executable),
+    ], check=True, capture_output=True, text=True)
+    return executable
+
+
 def fields(output):
     return dict(re.findall(r"^([a-z0-9_]+)=(.*)$", output, re.M))
 
 
-def launch(executable, code=None, flag=False):
-    environment = CLEAN.copy()
-    arguments = [str(WRAPPER)]
-    if code is not None:
-        if flag:
-            arguments += ["--storefront-country", code]
-        else:
-            environment["SPOOF_STOREFRONT_COUNTRY_CODE"] = code
-    arguments += ["--", str(executable)]
+def execute(arguments, environment):
     process = subprocess.Popen(arguments, env=environment, stdout=subprocess.PIPE,
                                stderr=subprocess.PIPE, text=True)
     try:
@@ -74,11 +91,33 @@ def launch(executable, code=None, flag=False):
     return fields(result.stdout)
 
 
+def launch(executable, code=None, flag=False):
+    environment = CLEAN.copy()
+    arguments = [str(WRAPPER)]
+    if code is not None:
+        if flag:
+            arguments += ["--storefront-country", code]
+        else:
+            environment["SPOOF_STOREFRONT_COUNTRY_CODE"] = code
+    arguments += ["--", str(executable)]
+    return execute(arguments, environment)
+
+
+def launch_via_cli(executable, writer, config, preset):
+    # Use a fresh config per preset. No real GUI configuration is read or saved.
+    subprocess.run([str(writer), str(ENGINE), str(config), preset],
+                   env=CLEAN, check=True, capture_output=True, text=True)
+    environment = dict(CLEAN, DOLOS_CONFIG=str(config))
+    return execute([str(RUNNER), "--", str(executable)], environment)
+
+
 def main():
     subprocess.run(["bash", str(ROOT / "gui/build.sh")], check=True,
                    stdout=subprocess.DEVNULL)
     with tempfile.TemporaryDirectory(prefix="dolos-storefront-tests-") as directory:
         executable = build_probe(pathlib.Path(directory))
+        config_writer = build_config_writer(pathlib.Path(directory))
+        cli_config = pathlib.Path(directory) / "cli-config.json"
         baseline = launch(executable)
         assert baseline["storekit2_country"] != "nil", baseline
         assert baseline["storekit1_country"] != "nil", baseline
@@ -87,9 +126,27 @@ def main():
             "invalid value changed StoreKit"
         for preset, expected in CODES.items():
             result = launch(executable, expected, flag=True)
-            assert result["storekit2_country"] == expected, (preset, result)
-            assert result["storekit1_country"] == expected, (preset, result)
-        print("PASS: launch StoreKit 1/2, 12 presets, fresh processes and unchanged baseline")
+            check_store(result, preset)
+            assert result["storekit1_id"][6:] == baseline["storekit1_id"][6:], result
+            cli_result = launch_via_cli(executable, config_writer, cli_config, preset)
+            check_store(cli_result, preset)
+            assert cli_result == result, (preset, result, cli_result)
+            saved = cli_config.read_bytes()
+            diagnostic = execute([str(RUNNER), "--storefront"], dict(CLEAN, DOLOS_CONFIG=str(cli_config)))
+            check_store(diagnostic, preset)
+            assert diagnostic["configured_region"] == preset, diagnostic
+            assert diagnostic["configured_country"] == expected, diagnostic
+            assert diagnostic["configured_id"] == STORE_IDS[preset], diagnostic
+            assert saved == cli_config.read_bytes(), "diagnostic changed the saved config"
+        for disabled in ("master", "region"):
+            config = json.loads(saved)
+            (config if disabled == "master" else config["region"])["enabled"] = False
+            cli_config.write_text(json.dumps(config))
+            diagnostic = execute([str(RUNNER), "--storefront"], dict(CLEAN, DOLOS_CONFIG=str(cli_config)))
+            assert diagnostic["configured_region"] == "disabled", diagnostic
+            assert all(diagnostic[k] == v for k, v in baseline.items()), diagnostic
+        print("PASS: dolos-run --storefront, 12 presets, both switches and read-only config")
+        print("PASS: launch and CLI StoreKit 1/2 country and ID, 12 presets, fresh processes and unchanged baseline")
 
         target = subprocess.Popen(["stdbuf", "-i0", "-o0", "-e0", str(executable), "--interactive"],
                                   env=CLEAN, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -124,12 +181,12 @@ def main():
             before = original["storekit1_country"]
             assert original["storekit2_country"] != "nil", original
             assert before != "nil", original
-            assert before != "SGP" and original["storekit2_country"] != "SGP", original
+            preset = "JP" if before == "SGP" else "SG"
             payload = {
                 "pid": target.pid,
                 "library": str(ENGINE / "libspoof-attach.dylib"),
                 "script": str(ENGINE / "attach.js"),
-                "config": {"SPOOF_STOREFRONT_COUNTRY_CODE": "SGP", "SPOOF_VERBOSE": "1"},
+                "config": {"SPOOF_STOREFRONT_COUNTRY_CODE": CODES[preset], "SPOOF_VERBOSE": "1"},
             }
             with log.open("w") as output:
                 driver = subprocess.Popen([
@@ -144,8 +201,7 @@ def main():
                         assert time.monotonic() < deadline, log.read_text()
                         time.sleep(0.1)
                     rewritten = read_probe()
-                    assert rewritten["storekit1_country"] == "SGP", rewritten
-                    assert rewritten["storekit2_country"] == "SGP", rewritten
+                    check_store(rewritten, preset)
                     driver.stdin.close()
                     driver.wait(timeout=10)
                     assert driver.returncode == 0, log.read_text()
@@ -157,7 +213,7 @@ def main():
                     if driver.poll() is None:
                         driver.terminate()
                         driver.wait(timeout=10)
-            print(f"PASS: attach StoreKit 1/2 changed {before} -> SGP; detach restored both original values")
+            print(f"PASS: attach StoreKit 1/2 country and ID changed {before} -> {CODES[preset]}; detach restored original values")
         finally:
             if driver and driver.poll() is None:
                 driver.terminate()
